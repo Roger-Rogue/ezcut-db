@@ -1,0 +1,181 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/caller.proto";
+
+// CreditService เครดิตฝั่งเจ้าของ (ระบบเดิม credit_tran / deposit / saveDeposit อ่านล่าสุด 1 ธ.ค. 2569 commit 0dbca0c)
+//
+// รายการเครดิต = รายการหักเครดิต (ค่าบริการต่องวด ค่า AI สแกน ค่าแก้ไขโพยตรวจใหม่ และปรับ/คืนโดย master) ใหม่ไปเก่า
+// เติมเงิน = แจ้งโอน (รอ master ยืนยัน) ยอด = บาทเต็มที่กรอก + เศษสตางค์สุ่มไม่ซ้ำกับรายการที่รอยืนยัน (ให้แยกยอดในบัญชีได้)
+// เว็บทดสอบ (owners.is_test เดิมคือชื่อระบบ test) ไม่มีเมนูเติมเงิน
+// สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์ credit_tran / deposit
+service CreditService {
+  rpc ListCreditLedger(ListCreditLedgerRequest) returns (ListCreditLedgerResponse);
+  rpc GetDepositPage(GetDepositPageRequest) returns (GetDepositPageResponse);
+  // RequestTopup แจ้งเติมเงิน error: INVALID_ARGUMENT ต่ำกว่าขั้นต่ำ / ข้อมูลไม่ครบ, PERMISSION_DENIED เว็บทดสอบ
+  rpc RequestTopup(RequestTopupRequest) returns (RequestTopupResponse);
+
+  // ---- master (ระบบเดิม master_credit / updateCredit / updateCreditPrice / master_credit_add)
+  // ListTopups รายการแจ้งเติมทุกเว็บตามช่วงวันที่แจ้ง ยอดรวม = ยืนยันแล้ว, ยอดเงินจริง = ยืนยันแล้วที่ลูกค้าโอนเอง (ไม่นับ master เพิ่มให้)
+  rpc ListTopups(ListTopupsRequest) returns (ListTopupsResponse);
+  // DecideTopup ยืนยัน (เครดิตเพิ่ม + credit_ledger) / ยกเลิก ได้เฉพาะรายการรอยืนยัน กดซ้ำ = FAILED_PRECONDITION
+  rpc DecideTopup(DecideTopupRequest) returns (DecideTopupResponse);
+  // UpdateTopupAmount แก้ยอดของรายการที่ยังรอยืนยัน
+  rpc UpdateTopupAmount(UpdateTopupAmountRequest) returns (UpdateTopupAmountResponse);
+  // AddCredit master เพิ่มเครดิตให้เว็บโดยตรง (บันทึกเป็นรายการยืนยันแล้ว + เครดิตเพิ่มทันที)
+  rpc AddCredit(AddCreditRequest) returns (AddCreditResponse);
+}
+
+enum CreditKind {
+  CREDIT_KIND_UNSPECIFIED = 0;
+  CREDIT_KIND_SERVICE_FEE = 1;
+  CREDIT_KIND_AI_SCAN = 2;
+  CREDIT_KIND_REOPEN = 3;
+  CREDIT_KIND_ADJUST = 4;
+  CREDIT_KIND_REFUND = 5;
+}
+
+message CreditEntry {
+  uint64 id = 1;
+  CreditKind kind = 2;
+  // บวก = เข้า, ลบ = ออก
+  string amount = 3;
+  // ว่าง = ไม่รู้ยอดคงเหลือ (ข้อมูลเก่า)
+  string balance_after = 4;
+  // ISO 8601 เวลาไทย
+  string created_at = 5;
+  // งวดวันที่ของรายการที่ผูกงวด YYYY-MM-DD
+  string period_date = 6;
+  // ค่าบริการของงวดที่ยกเลิก (ระบบเดิมก่อน 29 ต.ค. 2569 หัก 50% ตอนยกเลิก)
+  bool cancel_fee = 7;
+  // ฐานค่าบริการ (เฉพาะค่าบริการ): ยอดรับไว้ จำนวนผู้ใช้ แทงออกบน แทงออกล่าง
+  string base_kept = 8;
+  uint32 user_count = 9;
+  string base_top = 10;
+  string base_bottom = 11;
+  string note = 12;
+}
+
+message ListCreditLedgerRequest {
+  Caller caller = 1;
+  // วันที่ทำรายการตั้งแต่ / ถึง YYYY-MM-DD (ว่าง = ไม่จำกัด)
+  string from = 2;
+  string to = 3;
+}
+
+message ListCreditLedgerResponse {
+  repeated CreditEntry entries = 1;
+  // เครดิตคงเหลือตอนนี้
+  string balance = 2;
+}
+
+enum TopupStatus {
+  TOPUP_STATUS_UNSPECIFIED = 0;
+  TOPUP_STATUS_PENDING = 1;
+  TOPUP_STATUS_APPROVED = 2;
+  TOPUP_STATUS_CANCELLED = 3;
+}
+
+message Topup {
+  uint64 id = 1;
+  string requested_at = 2;
+  // วันที่/เวลาที่โอน YYYY-MM-DD / HH:MM (ว่าง = ไม่ได้ระบุ)
+  string transfer_date = 3;
+  string transfer_time = 4;
+  string bank_text = 5;
+  string amount = 6;
+  string remark = 7;
+  TopupStatus status = 8;
+  string decided_at = 9;
+  // master เติมให้เอง
+  bool direct = 10;
+}
+
+message GetDepositPageRequest {
+  Caller caller = 1;
+}
+
+message GetDepositPageResponse {
+  string bank_text = 1;
+  string min_deposit = 2;
+  // เศษสตางค์ 1-99 ที่ไม่ซ้ำกับรายการรอยืนยัน (หน้าเว็บเก็บไว้จนกว่าจะแจ้งสำเร็จ)
+  uint32 satang = 3;
+  repeated Topup topups = 4;
+}
+
+message RequestTopupRequest {
+  Caller caller = 1;
+  // ยอดบาทเต็มที่กรอก
+  int64 baht = 2;
+  uint32 satang = 3;
+  string transfer_date = 4;
+  string transfer_time = 5;
+  string remark = 6;
+}
+
+message RequestTopupResponse {
+  uint64 id = 1;
+  string amount = 2;
+}
+
+message OwnerRef {
+  uint64 id = 1;
+  string code = 2;
+  string name = 3;
+}
+
+message MasterTopup {
+  Topup topup = 1;
+  OwnerRef owner = 2;
+}
+
+message ListTopupsRequest {
+  Caller caller = 1;
+  // วันที่แจ้งตั้งแต่ / ถึง YYYY-MM-DD (ว่าง = ไม่จำกัด)
+  string from = 2;
+  string to = 3;
+}
+
+message ListTopupsResponse {
+  repeated MasterTopup topups = 1;
+  string total_approved = 2;
+  string total_real = 3;
+  // เว็บที่ยังไม่ถูกลบ เรียงชื่อ (ให้เลือกตอนเพิ่มเครดิต)
+  repeated OwnerRef owners = 4;
+}
+
+message DecideTopupRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  bool approve = 3;
+}
+
+message DecideTopupResponse {
+  // เครดิตคงเหลือของเว็บหลังยืนยัน
+  string balance = 1;
+}
+
+message UpdateTopupAmountRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  string amount = 3;
+}
+
+message UpdateTopupAmountResponse {}
+
+message AddCreditRequest {
+  Caller caller = 1;
+  uint64 owner_id = 2;
+  string amount = 3;
+  // ไม่เกิน 250 ตัวอักษร
+  string remark = 4;
+}
+
+message AddCreditResponse {
+  uint64 id = 1;
+  string balance = 2;
+}
+

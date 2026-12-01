@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/caller.proto";
+import "ezcut/db/v1/members.proto";
+
+// StaffService พนักงานและสิทธิ์เมนู (ระบบเดิม user / user_popup / user_permission / savePermissionUser อ่านล่าสุด 1 ธ.ค. 2569)
+//
+// สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์ user จัดการได้เฉพาะบัญชีพนักงาน (ไม่รวมบัญชีเจ้าของ) ของเว็บตัวเอง
+// พนักงานแก้สิทธิ์ของตัวเองไม่ได้ (ระบบเดิมพนักงานคนไหนก็ให้สิทธิ์ทุกเมนูกับตัวเองได้)
+// พนักงานที่ไม่มีสิทธิ์สักเมนูเข้าระบบไม่ได้ (เหมือนเดิม) สิทธิ์ที่แก้มีผลภายในรอบตรวจ session ถัดไป
+service StaffService {
+  rpc ListStaff(ListStaffRequest) returns (ListStaffResponse);
+  rpc GetStaff(GetStaffRequest) returns (GetStaffResponse);
+  // NextStaffCode รหัสถัดไป A00001 ...
+  rpc NextStaffCode(NextStaffCodeRequest) returns (NextStaffCodeResponse);
+  // SaveStaff เพิ่ม (id = 0) / แก้ไข รหัสผ่านว่างตอนแก้ไข = คงเดิม error: ALREADY_EXISTS รหัสนี้มีผู้ใช้แล้ว
+  rpc SaveStaff(SaveStaffRequest) returns (SaveStaffResponse);
+  rpc DeleteStaff(DeleteStaffRequest) returns (DeleteStaffResponse);
+  rpc UnlockStaff(UnlockStaffRequest) returns (UnlockStaffResponse);
+  // GetStaffPermissions เมนูทั้งหมดของพนักงาน พร้อมว่าคนนี้ได้สิทธิ์ไหม เรียงตามกลุ่มและลำดับเมนู
+  rpc GetStaffPermissions(GetStaffPermissionsRequest) returns (GetStaffPermissionsResponse);
+  // SaveStaffPermissions แทนที่สิทธิ์ทั้งชุด
+  rpc SaveStaffPermissions(SaveStaffPermissionsRequest) returns (SaveStaffPermissionsResponse);
+}
+
+message ListStaffRequest {
+  Caller caller = 1;
+  // ค้นด้วยรหัสพนักงาน
+  string query = 2;
+}
+
+message ListStaffResponse {
+  repeated MemberRow rows = 1;
+}
+
+message GetStaffRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message GetStaffResponse {
+  MemberDetail staff = 1;
+}
+
+message NextStaffCodeRequest {
+  Caller caller = 1;
+}
+
+message NextStaffCodeResponse {
+  string code = 1;
+}
+
+message SaveStaffRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  string code = 3;
+  string name = 4;
+  string password = 5;
+  bool active = 6;
+}
+
+message SaveStaffResponse {
+  uint64 id = 1;
+}
+
+message DeleteStaffRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message DeleteStaffResponse {}
+
+message UnlockStaffRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message UnlockStaffResponse {}
+
+message MenuPermission {
+  string code = 1;
+  string name = 2;
+  string group = 3;
+  bool allowed = 4;
+}
+
+message GetStaffPermissionsRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message GetStaffPermissionsResponse {
+  repeated MenuPermission menus = 1;
+}
+
+message SaveStaffPermissionsRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  repeated string menu_codes = 3;
+}
+
+message SaveStaffPermissionsResponse {}

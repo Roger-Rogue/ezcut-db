@@ -1,0 +1,189 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/bet.proto";
+import "ezcut/db/v1/betout.proto";
+import "ezcut/db/v1/caller.proto";
+import "ezcut/db/v1/round.proto";
+
+// SummaryService หน้าดูเลขทั้งหมดของงวดปัจจุบัน (ระบบเดิม lottery_summary / getLotterySummaryReport)
+//
+// สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์ lottery_summary
+// ยอดอ่านจาก round_number_totals (รับไว้ = รับแล้ว - แทงออกที่ส่งแล้ว) ดูรายคนอ่านจาก ticket_lines ของคนนั้น
+// เลขโต๊ดแยกช่องตามที่บันทึกไว้เหมือนระบบเดิม (เลขอั้น/เฝ้าระวัง/ถูกรางวัล เทียบแบบเรียงหลัก)
+service SummaryService {
+  // GetSummaryGrid ตารางยอดต่อเลข คอลัมน์ละประเภท พร้อมจำนวนโพยรอยืนยันรายคน
+  // error: FAILED_PRECONDITION (ROUND_CLOSED ไม่มีหวยเปิดอยู่), PERMISSION_DENIED, NOT_FOUND สมาชิกไม่อยู่ในเว็บนี้
+  rpc GetSummaryGrid(GetSummaryGridRequest) returns (GetSummaryGridResponse);
+
+  // GetNumberDetail คนที่แทงเลขนี้ (ป๊อปอัพเมื่อกดช่อง) แทงเข้า/รับไว้ = รายคน, รับไว้/แทงออก = โพยแทงออกที่ส่งแล้ว (ยอดติดลบ)
+  rpc GetNumberDetail(GetNumberDetailRequest) returns (GetNumberDetailResponse);
+
+  // GetCutPlan ตัดเลข (ระบบเดิม betout_cut สิทธิ์ betout_cut): ยอดที่เกินยอดเก็บของแต่ละประเภท แบ่งเป็นกลุ่มตาม %
+  // ยอดตัดต่อกลุ่ม = ปัดขึ้น((ยอด − ยอดเก็บ) × % ÷ ตัดเศษ) × ตัดเศษ เฉพาะที่ > 0 ทุกกลุ่มคิดจากยอดเดียวกัน (เหมือนเดิม)
+  // คิดเป็นจำนวนเต็มสตางค์ (เดิมใช้ float ปัดขึ้นแล้วอาจเกินจากเศษลอย) ไม่ปรับเลขอั้น ไม่บันทึกอะไร
+  rpc GetCutPlan(GetCutPlanRequest) returns (GetCutPlanResponse);
+
+  // GetFightGrid สู้บน (000-999) / สู้ล่าง (00-99) (ระบบเดิม fight_top / fight_bot สิทธิ์ตามหน้า) ราคา = ราคาตั้งสู้ของบัญชีเจ้าของ
+  // net ของแต่ละเลข = กำไร(+)/ขาดทุน(−) ถ้าผลออกเลขนั้น, ตั้งสู้ = หายอดตัดส่งให้ขาดทุนไม่เกินค่าที่ตั้ง (สูตร cutFightTickets เดิม)
+  // เลขอั้นปรับยอดเสี่ยงตามราคาที่จ่ายจริง (แทงเข้า/รับไว้) ไม่บันทึกอะไร
+  rpc GetFightGrid(GetFightGridRequest) returns (GetFightGridResponse);
+}
+
+enum SummaryView {
+  SUMMARY_VIEW_UNSPECIFIED = 0; // = รับไว้ (ค่าเริ่มต้นของหน้าเหมือนระบบเดิม)
+  SUMMARY_VIEW_IN = 1;          // แทงเข้า: โพยที่รับแล้ว
+  SUMMARY_VIEW_KEPT = 2;        // รับไว้: แทงเข้า - แทงออกที่ส่งแล้ว
+  SUMMARY_VIEW_OUT = 3;         // แทงออก: ที่ส่งแล้ว
+}
+
+enum SummarySort {
+  SUMMARY_SORT_UNSPECIFIED = 0; // = ยอดแทง
+  SUMMARY_SORT_AMOUNT = 1;      // ยอดมากไปน้อย (ยอดเท่ากันเรียงตามเลข)
+  SUMMARY_SORT_NUMBER = 2;      // เลขน้อยไปมาก
+}
+
+enum SummaryCellFlag {
+  SUMMARY_CELL_FLAG_UNSPECIFIED = 0;
+  SUMMARY_CELL_FLAG_REDUCED = 1; // มียอดที่เป็นเลขอั้น (สีเหลือง)
+  SUMMARY_CELL_FLAG_WATCH = 2;   // เลขเฝ้าระวัง (สีฟ้า)
+  SUMMARY_CELL_FLAG_WIN = 3;     // ถูกรางวัล งวดที่ตรวจแล้ว (สีเขียว)
+}
+
+message SummaryCell {
+  string number = 1;
+  string amount = 2;
+  SummaryCellFlag flag = 3;
+}
+
+// คอลัมน์ของประเภทหนึ่ง เรียงตามที่ขอแล้ว
+message SummaryColumn {
+  uint32 bet_type = 1;
+  string total = 2;
+  repeated SummaryCell cells = 3;
+}
+
+message QueueCount {
+  MemberRef member = 1;
+  uint32 count = 2;
+}
+
+message GetSummaryGridRequest {
+  Caller caller = 1;
+  SummaryView view = 2;
+  SummarySort sort = 3;
+  // 0 = ทั้งเว็บ, อื่น ๆ = เฉพาะสมาชิกคนนี้ (รับไว้: หักแทงออกจากคนที่แทงบรรทัดใหญ่สุดของเลขนั้นเหมือนระบบเดิม)
+  uint64 member_id = 4;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 5;
+}
+
+message GetSummaryGridResponse {
+  Round round = 1;
+  // ครบทุกประเภทเรียงตาม bet_types.sort_order (ประเภทที่ไม่มียอดมีคอลัมน์ว่าง)
+  repeated SummaryColumn columns = 2;
+  string total = 3;
+  // สมาชิกที่มีโพยรอยืนยัน เรียงตามรหัส
+  repeated QueueCount queue = 4;
+  MemberRef member = 5;
+}
+
+message NumberDetailRow {
+  string label = 1;
+  // 0 = แถวแทงออก
+  uint64 member_id = 2;
+  uint32 tickets = 3;
+  string amount = 4;
+  bool reduced = 5;
+  bool betout = 6;
+}
+
+message GetNumberDetailRequest {
+  Caller caller = 1;
+  SummaryView view = 2;
+  uint32 bet_type = 3;
+  string number = 4;
+  uint64 member_id = 5;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 6;
+}
+
+message GetNumberDetailResponse {
+  repeated NumberDetailRow rows = 1;
+}
+
+message GetCutPlanRequest {
+  Caller caller = 1;
+  SummaryView view = 2;
+  SummarySort sort = 3;
+  // ยอดเก็บต่อประเภท ไม่มี key / ว่าง = ไม่ตัดประเภทนั้น, "0" = ตัดทั้งหมด
+  map<uint32, string> keep = 4;
+  // % ของแต่ละกลุ่ม (รวมไม่เกิน 100) ว่าง = [100]
+  repeated uint32 splits = 5;
+  // ตัดเศษ (บาท) 0 = 1
+  uint32 round_to = 6;
+}
+
+message CutGroup {
+  uint32 pct = 1;
+  repeated BetoutLineInput lines = 2;
+}
+
+message GetCutPlanResponse {
+  // ยอดที่เหลือหลังตัด ครบ 10 ประเภท
+  repeated NumberColumn columns = 1;
+  string total = 2;
+  repeated CutGroup groups = 3;
+}
+
+enum FightSide {
+  FIGHT_SIDE_UNSPECIFIED = 0;
+  FIGHT_SIDE_TOP = 1;    // สู้บน: 3 บน 3 โต๊ด 2 บน 2 โต๊ด วิ่งบน (3 ล่างนับในตารางแต่ไม่ตัดส่ง)
+  FIGHT_SIDE_BOTTOM = 2; // สู้ล่าง: 2 ล่าง วิ่งล่าง
+}
+
+message GetFightGridRequest {
+  Caller caller = 1;
+  FightSide side = 2;
+  SummaryView view = 3;
+  // เรียงผลตามกำไร/ขาดทุนน้อยไปมาก (false = ตามเลข)
+  bool sort_by_net = 4;
+  // ตั้งสู้ (บาท) ว่าง = ไม่ตั้ง
+  string fight = 5;
+  uint32 round_to = 6;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 7;
+}
+
+message FightCell {
+  string number = 1;
+  string net = 2;
+}
+
+message FightAnalysis {
+  string win_pct = 1;
+  string lose_pct = 2;
+  string win_high = 3;
+  string win_avg = 4;
+  string win_low = 5;
+  string lose_high = 6;
+  string lose_avg = 7;
+  string lose_low = 8;
+  string edge_pct = 9;
+  string edge_amount = 10;
+}
+
+message GetFightGridResponse {
+  repeated FightCell results = 1;
+  // เลขรางวัลของงวด (ไฮไลต์)
+  repeated string prize = 2;
+  string bet_total = 3;
+  string net_total = 4;
+  // ไม่มียอด = ไม่มีช่องนี้
+  FightAnalysis analysis = 5;
+  // ยอดตัดส่ง (ตั้งสู้เท่านั้น)
+  repeated CutGroup cut = 6;
+}

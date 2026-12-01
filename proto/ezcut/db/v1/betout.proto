@@ -1,0 +1,259 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/bet.proto";
+import "ezcut/db/v1/caller.proto";
+import "ezcut/db/v1/round.proto";
+import "ezcut/db/v1/ticket.proto";
+
+// BetoutService แทงออก: บันทึกโพยแทงออก ส่งให้เจ้ามือ ยกเลิก และสรุปตามเจ้ามือ
+// (ระบบเดิม betout / saveTicketBetOut / betout_view / betout_ticket_view / saveBetoutTicketStatus / cancelBetoutTicket /
+// betout_sum* อ่านล่าสุด 1 ธ.ค. 2569 commit 435db7f, ส่งผ่านเว็บ calculateTicketTransfer / transferTicket อ่านล่าสุด commit 0dbca0c)
+//
+// ยอดแทงออกที่ "ส่งแล้ว" เท่านั้นที่หักจากยอดรับไว้ (round_number_totals.sent_amount ปรับใน transaction เดียวกับการส่ง/ยกเลิก)
+// ส่งแล้วตรึงราคาเจ้ามือลงบรรทัด (ระบบเดิมใช้ราคาปัจจุบันเสมอ แก้ราคาแล้วยอดย้อนหลังเปลี่ยน)
+// สิทธิ์: บันทึก = betout (หน้าตัดเลข/สู้บน/สู้ล่างบันทึกได้ด้วยสิทธิ์ของหน้านั้น), ดู/ส่ง/ยกเลิก/สรุป = betout_view
+service BetoutService {
+  // GetBetoutForm หน้าแทงออก: ใบที่ถัดไป และบันทึกได้ไหม (ไม่ได้ = เหตุผล)
+  rpc GetBetoutForm(GetBetoutFormRequest) returns (GetBetoutFormResponse);
+  // SaveBetout บันทึกโพยแทงออก (ยังไม่ส่ง) เลขโต๊ดเก็บแบบเรียงหลัก
+  rpc SaveBetout(SaveBetoutRequest) returns (SaveBetoutResponse);
+  // ListBetouts โพยแทงออกของงวดปัจจุบัน ใหม่ไปเก่า
+  rpc ListBetouts(ListBetoutsRequest) returns (ListBetoutsResponse);
+  // GetBetout ใบแทงออกพร้อมรายการ
+  rpc GetBetout(GetBetoutRequest) returns (GetBetoutResponse);
+  // SendBetout ส่งให้เจ้ามือ (พิมพ์ส่ง / บันทึกไฟล์ / ส่งผ่านเว็บ) ส่งซ้ำ = เปลี่ยนเจ้ามือ/วิธีส่ง ราคาตรึงใหม่
+  //
+  // ส่งผ่านเว็บ (เจ้ามือในระบบ รวมข้ามเว็บ) ทำใน transaction เดียว: สร้าง transfers + โพยฝั่งรับในชื่อบัญชีปลายทาง
+  // ด้วยตัวบันทึกโพยตัวเดียวกับการแทงปกติ (เลขเต็มปลายทาง = ไม่รับ, เกินเพดาน = ไม่รับทั้งรายการ ถ้าบัญชีปลายทางเป็นสมาชิก,
+  // เลขอั้นปลายทาง = รับ และบรรทัดฝั่งส่งได้ payout_pct ตามที่ปลายทางจ่าย แบบบาทได้ 100 เหมือนเดิม)
+  // รายการที่ปลายทางไม่รับ ยอดฝั่งส่งเป็น 0 (เก็บยอดเดิมไว้) ไม่มีรายการที่รับได้เลย = error ไม่บันทึกอะไร
+  // ปลายทางต้องเปิดรับ (สถานะเปิดรับ + รับพนักงาน + ไม่ได้ปิดชั่วคราว) ก่อนเวลาปิดรับ และงวดวันที่เดียวกัน
+  // ส่งใหม่/ยกเลิกใบที่ส่งผ่านเว็บ = ยอดโพยฝั่งรับเป็น 0 ทำได้ก่อนเวลาปิดรับของปลายทางเท่านั้น
+  rpc SendBetout(SendBetoutRequest) returns (SendBetoutResponse);
+  // PreviewWebSend คำนวณก่อนส่งผ่านเว็บ: แต่ละรายการปลายทางรับได้เท่าไร (ไม่บันทึก)
+  rpc PreviewWebSend(PreviewWebSendRequest) returns (PreviewWebSendResponse);
+  // CancelBetout ยกเลิกโพยแทงออก (ยอดเป็น 0 ใบที่ส่งแล้วคืนยอดรับไว้)
+  rpc CancelBetout(CancelBetoutRequest) returns (CancelBetoutResponse);
+  // ListDealers เจ้ามือแทงออกของเว็บ (ที่ยังไม่ถูกลบ)
+  rpc ListDealers(ListDealersRequest) returns (ListDealersResponse);
+  // DealerSummary สรุปยอดแทงออกรายเจ้ามือของงวดปัจจุบัน (เฉพาะที่ส่งแล้ว)
+  rpc DealerSummary(DealerSummaryRequest) returns (DealerSummaryResponse);
+  // DealerDetail ของเจ้ามือคนเดียว: ตามประเภท / รายใบ / ต่อเลข
+  rpc DealerDetail(DealerDetailRequest) returns (DealerDetailResponse);
+}
+
+enum BetoutStatus {
+  BETOUT_STATUS_UNSPECIFIED = 0;
+  BETOUT_STATUS_DRAFT = 1;     // ใหม่ ยังไม่ส่ง
+  BETOUT_STATUS_SENT = 2;      // ส่งแล้ว
+  BETOUT_STATUS_CANCELLED = 3; // ยกเลิกโพย
+}
+
+enum SendMethod {
+  SEND_METHOD_UNSPECIFIED = 0;
+  SEND_METHOD_PRINT = 1; // พิมพ์ส่ง
+  SEND_METHOD_FILE = 2;  // บันทึกไฟล์
+  SEND_METHOD_WEB = 3;   // ส่งผ่านเว็บ (เจ้ามือในระบบ)
+}
+
+message Dealer {
+  uint64 id = 1;
+  string name = 2;
+  // เจ้ามือในระบบ (ส่งผ่านเว็บได้)
+  bool in_system = 3;
+}
+
+// บรรทัดแทงออก ยอดเป็นบาทเต็ม
+message BetoutLineInput {
+  uint32 bet_type = 1;
+  string number = 2;
+  int64 amount = 3;
+}
+
+message BetoutRow {
+  uint64 id = 1;
+  // ใบที่ในงวด (นับทุกสถานะ)
+  uint32 no = 2;
+  string total = 3;
+  BetoutStatus status = 4;
+  Dealer dealer = 5;
+  SendMethod send_method = 6;
+  // ISO 8601 เวลาไทย
+  string sent_at = 7;
+  string created_at = 8;
+  string remark = 9;
+}
+
+message BetoutLine {
+  uint32 bet_type = 1;
+  string number = 2;
+  string amount = 3;
+}
+
+message GetBetoutFormRequest {
+  Caller caller = 1;
+}
+
+message GetBetoutFormResponse {
+  uint32 next_no = 1;
+  bool can_save = 2;
+  string reason = 3;
+}
+
+message SaveBetoutRequest {
+  Caller caller = 1;
+  repeated BetoutLineInput lines = 2;
+  // หน้าที่บันทึก: betout (ค่าเริ่มต้น) / betout_cut / fight_top / fight_bot ใช้ตรวจสิทธิ์
+  string page = 3;
+}
+
+message SaveBetoutResponse {
+  uint64 id = 1;
+  uint32 no = 2;
+}
+
+message ListBetoutsRequest {
+  Caller caller = 1;
+  // ใบที่ (ตรงตัว)
+  string no = 2;
+  uint64 dealer_id = 3;
+  // เฉพาะที่ยังไม่ได้ส่ง
+  bool unsent = 4;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 5;
+}
+
+message ListBetoutsResponse {
+  repeated BetoutRow rows = 1;
+}
+
+message GetBetoutRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 3;
+}
+
+message GetBetoutResponse {
+  BetoutRow row = 1;
+  string period_date = 2;
+  string owner_name = 3;
+  repeated BetoutLine lines = 4;
+  repeated Dealer dealers = 5;
+  bool can_send = 6;
+  bool can_cancel = 7;
+  // สถานะการส่งผ่านเว็บ เช่น "ปลายทางคืนโพยแล้ว" (ว่าง = ไม่มี)
+  string transfer_note = 8;
+}
+
+message SendBetoutRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  uint64 dealer_id = 3;
+  SendMethod method = 4;
+  // ส่งผ่านเว็บ: ยอดที่ปลายทางรับได้ตามที่คำนวณให้ผู้ใช้ดู ยอดจริงไม่ตรง = error ให้คำนวณใหม่ (ว่าง = ไม่ตรวจ)
+  string expected_accepted = 5;
+}
+
+message PreviewWebSendRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  uint64 dealer_id = 3;
+}
+
+message WebSendLine {
+  uint32 bet_type = 1;
+  string number = 2;
+  string amount = 3;
+  // ยอดที่ปลายทางรับ (ไม่รับ = 0)
+  string accepted = 4;
+  LineFlag flag = 5;
+  string note = 6;
+}
+
+message PreviewWebSendResponse {
+  repeated WebSendLine lines = 1;
+  string total = 2;
+  string accepted = 3;
+}
+
+message SendBetoutResponse {}
+
+message CancelBetoutRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message CancelBetoutResponse {}
+
+message ListDealersRequest {
+  Caller caller = 1;
+}
+
+message ListDealersResponse {
+  repeated Dealer dealers = 1;
+}
+
+message DealerSummaryRow {
+  Dealer dealer = 1;
+  // โพยที่ระบุเจ้ามือคนนี้ทุกสถานะ (รวมที่ยกเลิก)
+  uint32 tickets = 2;
+  uint32 sent = 3;
+  string total = 4;
+  // ยอดหลังหักส่วนลดของเจ้ามือ
+  string net = 5;
+  string win = 6;
+}
+
+message DealerSummaryRequest {
+  Caller caller = 1;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 2;
+}
+
+message DealerSummaryResponse {
+  Round round = 1;
+  repeated DealerSummaryRow rows = 2;
+}
+
+message DealerTicket {
+  uint64 id = 1;
+  uint32 no = 2;
+  string total = 3;
+  string net = 4;
+  string win = 5;
+  string sent_at = 6;
+}
+
+message NumberAmount {
+  string number = 1;
+  string amount = 2;
+}
+
+message NumberColumn {
+  uint32 bet_type = 1;
+  string total = 2;
+  repeated NumberAmount entries = 3;
+}
+
+message DealerDetailRequest {
+  Caller caller = 1;
+  uint64 dealer_id = 2;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 3;
+}
+
+message DealerDetailResponse {
+  Round round = 1;
+  Dealer dealer = 2;
+  // ครบ 10 ประเภท: รับ = ยอดส่ง, ส่วนลด, ถูก, สรุป = ยอดส่ง − ส่วนลด − ถูก (บวก = เราต้องจ่ายเจ้ามือ)
+  repeated TypeSum by_type = 3;
+  TypeSum total = 4;
+  repeated DealerTicket tickets = 5;
+  // ประเภท 1-8 (ระบบเดิมไม่แสดง 3 หน้า / 3 ท้าย) เรียงยอดมากไปน้อย
+  repeated NumberColumn numbers = 6;
+}

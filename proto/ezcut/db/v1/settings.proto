@@ -1,0 +1,120 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/bet.proto";
+import "ezcut/db/v1/caller.proto";
+
+// SettingsService ค่าตั้งระดับเว็บของเจ้าของ (ระบบเดิม member_setting / lotto_maxbet / lotto_fight_price อ่านล่าสุด 1 ธ.ค. 2569)
+// สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์เมนูนั้น (member_setting / lotto_maxbet / lotto_fight_price)
+// ระบบเดิม API บันทึกเหล่านี้ไม่เช็กสิทธิ์และไม่จำกัดเว็บ (สมาชิกแก้ค่าตั้ง/ยอดอั้นของเว็บใดก็ได้)
+service SettingsService {
+  rpc GetOwnerSettings(GetOwnerSettingsRequest) returns (GetOwnerSettingsResponse);
+  // SaveOwnerSettings error: INVALID_ARGUMENT (จำนวนครั้งใส่รหัสผิดต้อง ≥ 1 / จำนวนช่องต้อง ≥ 1)
+  rpc SaveOwnerSettings(SaveOwnerSettingsRequest) returns (SaveOwnerSettingsResponse);
+  // GetCaps ยอดแทงสูงสุดต่อเลขของแต่ละประเภท (บังคับเฉพาะสมาชิก/สมาชิกย่อยแทงเอง) ครบ 10 ประเภท ไม่มีค่า = ว่าง (ไม่จำกัด)
+  rpc GetCaps(GetCapsRequest) returns (GetCapsResponse);
+  rpc SaveCaps(SaveCapsRequest) returns (SaveCapsResponse);
+  // GetFightRates ราคาตั้งสู้ = ชุดราคาของบัญชีเจ้าของ (ใช้ในสู้บน/สู้ล่าง) ครบ 10 ประเภท
+  rpc GetFightRates(GetFightRatesRequest) returns (GetFightRatesResponse);
+  // SaveFightRates บันทึกเป็นชุดราคาใหม่ (ชุดเก่าเก็บไว้)
+  rpc SaveFightRates(SaveFightRatesRequest) returns (SaveFightRatesResponse);
+
+  // ListMemberRates ราคาสมาชิก (ระบบเดิม member_price / agent แท็บราคา) เจ้าของ/พนักงานสิทธิ์ member_price = สมาชิกที่เปิดใช้งานทั้งเว็บ
+  // เอเย่นต์ = สมาชิกย่อยของตัวเอง เรียงให้สมาชิกย่อยตามหลังเอเย่นต์
+  rpc ListMemberRates(ListMemberRatesRequest) returns (ListMemberRatesResponse);
+  // SaveMemberRates บันทึกราคาเดียวกันให้หลายคน (แก้รายคน / คัดลอกไปยังหลายคน) แต่ละคนได้ชุดราคาใหม่ โพยเก่าใช้ราคาเดิม
+  // เอเย่นต์บันทึกได้เฉพาะสมาชิกย่อยของตัวเอง error: PERMISSION_DENIED มีคนที่ไม่อยู่ในสิทธิ์ (ไม่บันทึกใครเลย)
+  rpc SaveMemberRates(SaveMemberRatesRequest) returns (SaveMemberRatesResponse);
+}
+
+message OwnerSettings {
+  // 1 เปิดให้สมาชิกใช้งาน
+  bool members_enabled = 1;
+  // 2 พนักงานแทงเลขเต็มได้
+  bool staff_can_bet_full = 2;
+  // 3 รับโพยอัตโนมัติ (สมาชิก) ปิด = ดูจากค่าของสมาชิกแต่ละคน
+  bool auto_accept_members = 3;
+  // 10 จำนวนช่องแทงโพย (หน้าแทงแบบเร็ว)
+  uint32 entry_cells = 4;
+  // 11 จำนวนช่องต่อแถวแทงโพย
+  uint32 entry_rows_per_column = 5;
+  // 12 จำนวนเข้าสู่ระบบผิดพลาด (ล็อกเมื่อครบ)
+  uint32 login_fail_limit = 6;
+}
+
+message GetOwnerSettingsRequest {
+  Caller caller = 1;
+}
+
+message GetOwnerSettingsResponse {
+  OwnerSettings settings = 1;
+}
+
+message SaveOwnerSettingsRequest {
+  Caller caller = 1;
+  OwnerSettings settings = 2;
+}
+
+message SaveOwnerSettingsResponse {}
+
+message BetCap {
+  uint32 bet_type = 1;
+  // ว่าง = ไม่จำกัด, "0" = สมาชิกแทงประเภทนี้ไม่ได้
+  string max = 2;
+}
+
+message GetCapsRequest {
+  Caller caller = 1;
+}
+
+message GetCapsResponse {
+  repeated BetCap caps = 1;
+}
+
+message SaveCapsRequest {
+  Caller caller = 1;
+  repeated BetCap caps = 2;
+}
+
+message SaveCapsResponse {}
+
+message GetFightRatesRequest {
+  Caller caller = 1;
+}
+
+message GetFightRatesResponse {
+  repeated PayoutRate rates = 1;
+}
+
+message SaveFightRatesRequest {
+  Caller caller = 1;
+  repeated PayoutRate rates = 2;
+}
+
+message SaveFightRatesResponse {}
+
+message MemberRates {
+  MemberRef member = 1;
+  bool is_sub = 2;
+  // ครบ 10 ประเภท ยังไม่ตั้ง = 0
+  repeated PayoutRate rates = 3;
+}
+
+message ListMemberRatesRequest {
+  Caller caller = 1;
+}
+
+message ListMemberRatesResponse {
+  repeated MemberRates rows = 1;
+}
+
+message SaveMemberRatesRequest {
+  Caller caller = 1;
+  repeated uint64 member_ids = 2;
+  repeated PayoutRate rates = 3;
+}
+
+message SaveMemberRatesResponse {}

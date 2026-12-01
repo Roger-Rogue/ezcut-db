@@ -1,0 +1,214 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/caller.proto";
+import "ezcut/db/v1/credit.proto";
+import "ezcut/db/v1/round.proto";
+import "ezcut/db/v1/round_admin.proto";
+
+// MasterService หลังบ้านรวม: อัตราค่าบริการของแต่ละเว็บ และตั้งค่าทั่วไป
+// (ระบบเดิม master_service_fee / service_fee / master_setting / saveServiceSetting อ่านล่าสุด 1 ธ.ค. 2569 commit 0dbca0c)
+// สิทธิ์: บัญชี master เท่านั้น (ระบบเดิมตรวจ isMasterSession)
+service MasterService {
+  // ListOwnerFees อัตราค่าบริการทุกเว็บที่ยังไม่ถูกลบ ค้นชื่อ/รหัสเว็บได้ (ยังไม่ได้ตั้ง = แบบ % ทุกช่อง 0)
+  rpc ListOwnerFees(ListOwnerFeesRequest) returns (ListOwnerFeesResponse);
+  rpc GetOwnerFee(GetOwnerFeeRequest) returns (GetOwnerFeeResponse);
+  // SaveOwnerFee บันทึกแบบที่เลือก (ค่าของอีกแบบคงไว้ เหมือนระบบเดิม) ค่า ≥ 0, % ไม่เกิน 100
+  rpc SaveOwnerFee(SaveOwnerFeeRequest) returns (SaveOwnerFeeResponse);
+  // GetSiteSettings / SaveSiteSettings ตั้งค่าทั่วไป: บัญชีรับโอน และยอดเติมขั้นต่ำ (site_id 0 = เว็บแรก)
+  rpc GetSiteSettings(GetSiteSettingsRequest) returns (GetSiteSettingsResponse);
+  rpc SaveSiteSettings(SaveSiteSettingsRequest) returns (SaveSiteSettingsResponse);
+
+  // ---- จัดการลูกค้า (ระบบเดิม master_owner_manage / owner_manage / saveOwnerManage / removeOwnerByID)
+  // ListOwners เว็บที่ยังไม่ถูกลบ เรียงชื่อ ก-ฮ แล้วตามลำดับที่สร้าง ค้นชื่อ/รหัสเว็บได้
+  rpc ListOwners(ListOwnersRequest) returns (ListOwnersResponse);
+  // GetOwner รายละเอียดเว็บ + บัญชีเจ้าของ (master ดูรหัสผ่านได้เหมือนเดิม)
+  rpc GetOwner(GetOwnerRequest) returns (GetOwnerResponse);
+  // SaveOwner เพิ่ม (id = 0: สร้างเว็บ + บัญชีเจ้าของ + ค่าตั้งต้น) / แก้ไข (รหัสผ่านว่าง = คงเดิม แก้แล้วปลดล็อกการเข้าระบบ)
+  // error: ALREADY_EXISTS รหัสเว็บซ้ำ, INVALID_ARGUMENT รหัสเว็บชนชื่อหน้าของระบบ / ข้อมูลไม่ครบ
+  rpc SaveOwner(SaveOwnerRequest) returns (SaveOwnerResponse);
+  // DeleteOwner ปิดและซ่อนเว็บ (ระบบเดิมลบจริง) รหัสเว็บใช้ใหม่ได้
+  rpc DeleteOwner(DeleteOwnerRequest) returns (DeleteOwnerResponse);
+
+  // ---- รายงาน
+  // SummaryReport รายงานผลปัจจุบัน (ระบบเดิม master_summary_report + master_summary_totals): งวดล่าสุดของแต่ละเว็บ
+  // เรียงงวดใหม่สุดก่อน แล้วตามเวลาที่เปิดงวด (ระบบเดิมแก้ 1 ธ.ค. 2569) ค่าบริการคิดด้วยสูตรเดียวกับตอนตรวจหวย
+  rpc SummaryReport(SummaryReportRequest) returns (SummaryReportResponse);
+  // HistoryReport ออกรายงานย้อนหลัง (ระบบเดิม master_summary_his_report): ค่าบริการที่ตัดแล้วของแต่ละงวด
+  rpc HistoryReport(HistoryReportRequest) returns (HistoryReportResponse);
+}
+
+message OwnerFee {
+  OwnerRef owner = 1;
+  FeeMode mode = 2;
+  // เหมาจ่ายต่องวด (บาท)
+  string flat_per_round = 3;
+  // % ของยอดรวมที่รับไว้ / ยอดสู้บน / ยอดสู้ล่าง
+  string pct_kept = 4;
+  string pct_betout_top = 5;
+  string pct_betout_bottom = 6;
+  // บาทต่อผู้ใช้งาน
+  string per_user = 7;
+}
+
+message ListOwnerFeesRequest {
+  Caller caller = 1;
+  string name = 2;
+  string code = 3;
+}
+
+message ListOwnerFeesResponse {
+  repeated OwnerFee fees = 1;
+}
+
+message GetOwnerFeeRequest {
+  Caller caller = 1;
+  uint64 owner_id = 2;
+}
+
+message GetOwnerFeeResponse {
+  OwnerFee fee = 1;
+}
+
+message SaveOwnerFeeRequest {
+  Caller caller = 1;
+  uint64 owner_id = 2;
+  FeeMode mode = 3;
+  string flat_per_round = 4;
+  string pct_kept = 5;
+  string pct_betout_top = 6;
+  string pct_betout_bottom = 7;
+  string per_user = 8;
+}
+
+message SaveOwnerFeeResponse {}
+
+message GetSiteSettingsRequest {
+  Caller caller = 1;
+  uint64 site_id = 2;
+}
+
+message GetSiteSettingsResponse {
+  uint64 site_id = 1;
+  string deposit_bank_text = 2;
+  string min_deposit = 3;
+}
+
+message SaveSiteSettingsRequest {
+  Caller caller = 1;
+  uint64 site_id = 2;
+  string deposit_bank_text = 3;
+  string min_deposit = 4;
+}
+
+message SaveSiteSettingsResponse {}
+
+message OwnerRow {
+  OwnerRef owner = 1;
+  // รหัสบัญชีเจ้าของ (ว่าง = ยังไม่มี)
+  string user_code = 2;
+  string credit_balance = 3;
+  bool active = 4;
+}
+
+message ListOwnersRequest {
+  Caller caller = 1;
+  string name = 2;
+  string code = 3;
+}
+
+message ListOwnersResponse {
+  repeated OwnerRow owners = 1;
+}
+
+message GetOwnerRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message GetOwnerResponse {
+  OwnerRow row = 1;
+  string password = 2;
+}
+
+message SaveOwnerRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  string name = 3;
+  string code = 4;
+  bool active = 5;
+  string user_code = 6;
+  string password = 7;
+}
+
+message SaveOwnerResponse {
+  uint64 id = 1;
+}
+
+message DeleteOwnerRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message DeleteOwnerResponse {}
+
+message SummaryReportRow {
+  OwnerRef owner = 1;
+  uint64 round_id = 2;
+  string period_date = 3;
+  RoundStatus status = 4;
+  // ยอดรวมที่รับไว้ = Σ(รับแล้ว − แทงออกที่ส่งแล้ว)
+  string kept = 5;
+  // ยอดแทงทั้งหมด (แทงหัก %) ราคาที่เว็บได้รับ (สมาชิกย่อยคิดราคาเอเย่นต์)
+  string total_bet = 6;
+  // รับไว้สุทธิ = (แทงหัก % − ถูก) − (แทงออกหัก % − แทงออกถูก)
+  string kept_net = 7;
+  uint32 users = 8;
+  // ค่าบริการตามยอดตอนนี้
+  string fee = 9;
+  // เครดิตที่หักจริงของงวดนี้ (ค่าบริการ + AI สแกน + แก้ไขโพยตรวจใหม่)
+  string paid = 10;
+  string credit_balance = 11;
+  string betout_top = 12;
+  string betout_bottom = 13;
+}
+
+message SummaryReportRequest {
+  Caller caller = 1;
+  string name = 2;
+  string code = 3;
+}
+
+message SummaryReportResponse {
+  repeated SummaryReportRow rows = 1;
+}
+
+message HistoryReportRow {
+  OwnerRef owner = 1;
+  uint64 round_id = 2;
+  string period_date = 3;
+  string base_kept = 4;
+  string base_top = 5;
+  string base_bottom = 6;
+  uint32 users = 7;
+  // ค่าบริการที่ตัด
+  string amount = 8;
+  string charged_at = 9;
+}
+
+message HistoryReportRequest {
+  Caller caller = 1;
+  string name = 2;
+  string code = 3;
+  // งวดวันที่ตั้งแต่ / ถึง YYYY-MM-DD
+  string from = 4;
+  string to = 5;
+}
+
+message HistoryReportResponse {
+  repeated HistoryReportRow rows = 1;
+}
+

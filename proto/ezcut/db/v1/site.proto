@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+// SiteService ข้อมูลของเว็บ (แบรนด์) ที่หน้าเว็บใช้ก่อนล็อกอิน ไม่ต้องมี session
+service SiteService {
+  // GetSite หาเว็บจากโดเมนที่ browser เปิด (site_domains) ไม่พบใช้เว็บแรกที่เปิดใช้งาน
+  // error: NOT_FOUND ไม่มีเว็บที่เปิดใช้งานเลย
+  rpc GetSite(GetSiteRequest) returns (GetSiteResponse);
+}
+
+message GetSiteRequest {
+  // โดเมนจาก Host header (ไม่มี port)
+  string domain = 1;
+}
+
+message GetSiteResponse {
+  uint64 id = 1;
+  string code = 2;
+  // ชื่อแบรนด์ที่แสดง
+  string name = 3;
+  string logo_url = 4;
+  // ธีม (JSON ดิบจาก site_settings.theme เช่น {"primary":"#1d4ed8","primaryForeground":"#ffffff"}) ว่าง = ใช้ค่าเริ่มต้น
+  string theme_json = 5;
+  // ข้อความวิ่ง ข้อความธรรมดา บรรทัดละข้อความ (ไม่ใช่ HTML)
+  repeated string marquee = 6;
+}

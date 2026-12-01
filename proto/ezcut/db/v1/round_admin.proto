@@ -1,0 +1,196 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/bet.proto";
+import "ezcut/db/v1/caller.proto";
+import "ezcut/db/v1/round.proto";
+
+// RoundAdminService หน้าสถานะหวยของเจ้าของ (ระบบเดิม lottery_game / saveCreateLottery / updateStatusCreateLottery
+// / updateTempCloseLottery / updateUserGetTicketLottery / reopenLotteryCheck / enableAiScan อ่านล่าสุด 1 ธ.ค. 2569 commit 435db7f)
+//
+// สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์ lottery_game (ระบบเดิม API เหล่านี้ไม่เช็กสิทธิ์ ใครล็อกอินก็เรียกได้)
+// ยกเว้น ปิดรับชั่วคราว / เปิด-ปิดรับพนักงานแทงโพย = เจ้าของเท่านั้น, ย้อนไปตรวจเลขใหม่ = เจ้าของ หรือพนักงานที่มีสิทธิ์ lottery_reopen
+service RoundAdminService {
+  // GetRoundStatus งวดปัจจุบันพร้อมสถิติ ไม่มีงวด (ยังไม่เปิด / ปิดงวดแล้ว / ยกเลิก) = ไม่มีช่อง status (หน้าเว็บแสดงฟอร์มเปิดหวย)
+  rpc GetRoundStatus(GetRoundStatusRequest) returns (GetRoundStatusResponse);
+
+  // CreateRound เปิดหวยงวดใหม่ ได้เมื่อไม่มีงวดค้าง เลยเวลาปิดรับแล้วเปิดเป็นปิดรับเลย (เหมือนระบบเดิม)
+  // ai_scan: หักเครดิตใน transaction เดียวกัน เครดิตไม่พอ = ไม่เปิดหวย (ระบบทดสอบ is_test ไม่เปิดใช้และไม่หัก)
+  // error: FAILED_PRECONDITION (ยังมีงวดค้าง / เครดิตไม่พอ), INVALID_ARGUMENT วันที่หรือเวลาผิด
+  rpc CreateRound(CreateRoundRequest) returns (CreateRoundResponse);
+
+  // ChangeRound ปุ่มในหน้าสถานะหวย
+  // error: FAILED_PRECONDITION สถานะงวดไม่ตรงกับปุ่ม / หมดเวลายกเลิก / เครดิตไม่พอ, PERMISSION_DENIED
+  rpc ChangeRound(ChangeRoundRequest) returns (ChangeRoundResponse);
+
+  // GetLimits เลขอั้น / เลขเต็ม / เลขเฝ้าระวังที่เจ้าของตั้งของงวดปัจจุบัน (หน้าเลขเต็ม เลขอั้น ระบบเดิม lottery_full สิทธิ์ lottery_full)
+  // ไม่รวมเลขที่เต็มเพราะยอดครบเพดาน (คิดจากยอดรวมตอนแทง)
+  rpc GetLimits(GetLimitsRequest) returns (GetLimitsResponse);
+
+  // SaveLimits แทนที่ทั้งชุดของงวดปัจจุบัน (ระบบเดิม saveLotteryFull) เลขโต๊ดเก็บแบบเรียงหลัก
+  // โพยที่บันทึกแล้วไม่เปลี่ยน (บรรทัดเก็บราคาตอนแทง) หน้าแทงที่เปิดค้างจะเห็นว่าเลขอั้นเปลี่ยนตอนพรีวิว
+  // error: INVALID_ARGUMENT เลขซ้ำในเลขอั้นประเภทเดียวกัน / จำนวนหลักไม่ตรง / ไม่กรอกจ่าย, FAILED_PRECONDITION ไม่มีหวยเปิดอยู่
+  rpc SaveLimits(SaveLimitsRequest) returns (SaveLimitsResponse);
+
+  // GetCheckInfo หน้าตรวจหวย: ค่าบริการที่จะตัด (คิดจากยอดตอนนี้) เครดิต และผลรางวัลที่บันทึกไว้ ได้เฉพาะงวดปิดรับ/ตรวจแล้ว
+  rpc GetCheckInfo(GetCheckInfoRequest) returns (GetCheckInfoResponse);
+
+  // CheckRound ตรวจหวย (ระบบเดิม saveLotteryCheck) ใน transaction เดียว: ผลรางวัล + เลขที่ถูกของแต่ละประเภท
+  // + ธงถูกรางวัลของทุกบรรทัด (โพยและแทงออก) + ยอดถูกต่อสมาชิก + ตัดค่าบริการครั้งเดียวต่องวด + สถานะตรวจแล้ว
+  // ไม่ตัดค่าบริการ: ตรวจซ้ำ / เคยย้อนตรวจใหม่ / ตัดไปแล้ว
+  // error: FAILED_PRECONDITION (ยังไม่ปิดรับ / เครดิตไม่เพียงพอ), INVALID_ARGUMENT ผลรางวัลไม่ครบหรือหลักไม่ตรง
+  rpc CheckRound(CheckRoundRequest) returns (CheckRoundResponse);
+}
+
+enum RoundChange {
+  ROUND_CHANGE_UNSPECIFIED = 0;
+  ROUND_CHANGE_CLOSE = 1;       // ปิดรับ (เปิดรับ → ปิดรับ)
+  ROUND_CHANGE_TEMP_CLOSE = 2;  // ปิดรับชั่วคราว (ทุกคนยกเว้นเจ้าของออกจากระบบ) เฉพาะตอนเปิดรับ
+  ROUND_CHANGE_TEMP_REOPEN = 3; // เปิดรับอีกครั้ง
+  ROUND_CHANGE_STAFF_ON = 4;    // เปิดรับพนักงานและสมาชิกแทงโพย
+  ROUND_CHANGE_STAFF_OFF = 5;   // ปิดรับพนักงานและสมาชิกแทงโพย
+  ROUND_CHANGE_REOPEN = 6;      // แก้ไขโพยและตรวจเลขใหม่ (ตรวจแล้ว → ปิดรับ ไม่หักเครดิต บันทึก round_reopens)
+  ROUND_CHANGE_FINISH = 7;      // เปิดหวยใหม่: ปิดงวดที่ตรวจแล้ว (งวดออกจากหน้า เปิดงวดใหม่ได้)
+  ROUND_CHANGE_CANCEL = 8;      // ยกเลิกหวย ภายใน 6 ชั่วโมงหลังเปิด ตอนเปิดรับ/ปิดรับ ไม่หักเครดิต
+  ROUND_CHANGE_AI_SCAN = 9;     // เปิดใช้ AI สแกนโพยงวดนี้ หักเครดิต
+}
+
+message RoundStatusDetail {
+  Round round = 1;
+  // ISO 8601 เวลาไทย
+  string created_at = 2;
+  string created_by = 3;
+  string closed_at = 4;
+  // ว่าง + มี closed_at = ปิดอัตโนมัติ
+  string closed_by = 5;
+  // ยอดแทงเข้าที่รับแล้วทั้งงวด
+  string total = 6;
+  uint32 pending_tickets = 7;
+  uint32 accepted_tickets = 8;
+  // คนที่มีโพยรอยืนยันหรือรับแล้ว
+  uint32 players = 9;
+  RoundPrize prize = 10;
+  // เลขอั้น / เลขเต็ม (รวมเลขที่ยอดครบเพดาน) / เฝ้าระวัง
+  repeated LimitGroup limits = 11;
+  bool can_cancel = 12;
+  string ai_scan_price = 13;
+  bool can_reopen = 14;
+  // ระบบทดสอบ (is_test) ใช้ AI สแกนโพยไม่ได้
+  bool ai_scan_available = 15;
+}
+
+message GetRoundStatusRequest {
+  Caller caller = 1;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 2;
+}
+
+message GetRoundStatusResponse {
+  RoundStatusDetail status = 1;
+}
+
+message CreateRoundRequest {
+  Caller caller = 1;
+  // YYYY-MM-DD
+  string period_date = 2;
+  // HH:MM เวลาไทย
+  string close_time = 3;
+  bool auto_close = 4;
+  bool ai_scan = 5;
+}
+
+message CreateRoundResponse {
+  Round round = 1;
+  string message = 2;
+}
+
+message ChangeRoundRequest {
+  Caller caller = 1;
+  RoundChange change = 2;
+}
+
+message ChangeRoundResponse {
+  string message = 1;
+}
+
+// เลขของประเภทหนึ่ง
+message TypeNumbers {
+  uint32 bet_type = 1;
+  repeated string numbers = 2;
+}
+
+message GetLimitsRequest {
+  Caller caller = 1;
+  // 0 = งวดปัจจุบัน, อื่น ๆ = งวดย้อนหลังของเว็บนี้ (อ่านอย่างเดียว ระบบเดิม Session cl_id_his)
+  uint64 round_id = 2;
+}
+
+message GetLimitsResponse {
+  // เลขอั้น: แถวละกลุ่ม (ประเภท + จ่าย % หรือบาท)
+  repeated LimitGroup reduced = 1;
+  repeated TypeNumbers full = 2;
+  repeated TypeNumbers watch = 3;
+}
+
+message SaveLimitsRequest {
+  Caller caller = 1;
+  // pay_fixed ว่าง = จ่าย pay_pct % ของราคาปกติ (ว่างทั้งคู่ = 50%)
+  repeated LimitGroup reduced = 2;
+  repeated TypeNumbers full = 3;
+  repeated TypeNumbers watch = 4;
+}
+
+message SaveLimitsResponse {}
+
+enum FeeMode {
+  FEE_MODE_UNSPECIFIED = 0;
+  FEE_MODE_FLAT = 1;    // เหมาจ่ายต่องวด
+  FEE_MODE_PERCENT = 2; // % ของยอดรับไว้ / ยอดสู้บน / ยอดสู้ล่าง + บาทต่อผู้ใช้
+}
+
+message FeeRow {
+  string label = 1;
+  // ยอดใช้ (เงิน หรือจำนวนคน)
+  string base = 2;
+  // เช่น "1.50%" หรือ "5.00 บาท/คน"
+  string rate = 3;
+  string amount = 4;
+}
+
+message FeeBreakdown {
+  FeeMode mode = 1;
+  repeated FeeRow rows = 2;
+  // ค่าบริการที่จะตัด ปัดเป็นบาทเต็ม (ตัดไปแล้ว = 0)
+  string total = 3;
+  bool already_charged = 4;
+}
+
+message GetCheckInfoRequest {
+  Caller caller = 1;
+}
+
+message GetCheckInfoResponse {
+  Round round = 1;
+  FeeBreakdown fee = 2;
+  string credit = 3;
+  RoundPrize prize = 4;
+}
+
+message CheckRoundRequest {
+  Caller caller = 1;
+  // 3 ตัวบน (3 ตัวท้ายรางวัลที่ 1)
+  string first3 = 2;
+  // 2 ตัวล่าง
+  string last2 = 3;
+  // 3 ตัวหน้า 2 รางวัล / 3 ตัวท้าย 2 รางวัล
+  repeated string front3 = 4;
+  repeated string back3 = 5;
+}
+
+message CheckRoundResponse {
+  string fee_charged = 1;
+  uint32 winning_lines = 2;
+}

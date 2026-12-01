@@ -1,0 +1,218 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/caller.proto";
+import "ezcut/db/v1/round.proto";
+
+// BetService หน้าแทงโพย: ข้อมูลหน้า พรีวิว บันทึก รายการที่แทงแล้ว ยกเลิกบรรทัด
+//
+// core แปลงสิ่งที่พิมพ์เป็นรายการ (ezcut-core/pkg/betinput) แล้วส่ง BetLine มา ที่นี่ตรวจรายการซ้ำอีกชั้น
+// คิดเงิน เช็กเลขเต็ม/เลขอั้น/ยอดรับ และบันทึกใน transaction เดียวกับยอดรวม (กันรับเกินยอดตอนบันทึกพร้อมกัน)
+//
+// ใครแทงให้ใครได้: เจ้าของ = สมาชิก/สมาชิกย่อยทุกคนของเว็บ, พนักงาน = เหมือนเจ้าของถ้ามีสิทธิ์ ticket_add_dealer,
+// สมาชิก = ตัวเองและสมาชิกย่อยของตัวเอง, สมาชิกย่อย = ตัวเอง
+service BetService {
+  // GetBetPage ข้อมูลของหน้าแทงโพย member_id = 0 คือตัวเอง (เจ้าของ/พนักงานต้องระบุ)
+  // error: PERMISSION_DENIED แทงให้คนนี้ไม่ได้, FAILED_PRECONDITION (ROUND_CLOSED ไม่มีงวด / NO_PAYOUT_RATE ยังไม่ตั้งราคา)
+  rpc GetBetPage(GetBetPageRequest) returns (GetBetPageResponse);
+
+  // PreviewTicket คำนวณรายการก่อนส่ง ไม่บันทึก รายการที่รับไม่ได้แสดงพร้อมเหตุผล (ไม่ตัดทิ้งเงียบ ๆ)
+  rpc PreviewTicket(PreviewTicketRequest) returns (PreviewTicketResponse);
+
+  // SaveTicket บันทึกโพย client_request_id ซ้ำ = คืนโพยเดิม (กดส่งซ้ำ)
+  // มีรายการที่รับไม่ได้: only_accepted = true บันทึกเฉพาะที่รับได้, false = ไม่บันทึกและแจ้งให้คำนวณใหม่
+  // error: FAILED_PRECONDITION (ROUND_CLOSED, LINES_REJECTED, NO_ACCEPTED_LINES, NO_PAYOUT_RATE), INVALID_ARGUMENT รายการผิด
+  rpc SaveTicket(SaveTicketRequest) returns (SaveTicketResponse);
+
+  // ListEnteredLines รายการที่แทงแล้วในงวดปัจจุบันของสมาชิก ใหม่ไปเก่า
+  rpc ListEnteredLines(ListEnteredLinesRequest) returns (ListEnteredLinesResponse);
+
+  // CancelLine ยกเลิกรายการ: ภายใน 30 นาทีหลังส่งโพย ก่อนเวลาปิดรับ (ระบบเดิม cancelTicketList)
+  // และงวดยังไม่ตรวจผล/ยกเลิก (ระบบเดิมไม่เช็ก พบตอนทดสอบ 30 พ.ย.)
+  // error: NOT_FOUND, PERMISSION_DENIED, FAILED_PRECONDITION (หมดเวลา / ยกเลิกไปแล้ว / โพยถูกคืน)
+  rpc CancelLine(CancelLineRequest) returns (CancelLineResponse);
+}
+
+message MemberRef {
+  uint64 id = 1;
+  string code = 2;
+  string name = 3;
+}
+
+// ราคาจ่ายและส่วนลดของประเภทหนึ่ง เงิน/เปอร์เซ็นต์เป็นข้อความทศนิยม 2 ตำแหน่ง
+message PayoutRate {
+  uint32 bet_type = 1;
+  string pay = 2;
+  string discount_pct = 3;
+}
+
+enum LimitKind {
+  LIMIT_KIND_UNSPECIFIED = 0;
+  LIMIT_KIND_REDUCED = 1; // เลขอั้น: รับแต่จ่ายลด
+  LIMIT_KIND_FULL = 2;    // เลขเต็ม: ไม่รับ (เจ้าของตั้ง หรือยอดรับครบเพดานแล้ว)
+  LIMIT_KIND_WATCH = 3;   // เลขเฝ้าระวัง: แสดงอย่างเดียว
+}
+
+message LimitGroup {
+  uint32 bet_type = 1;
+  LimitKind kind = 2;
+  repeated string numbers = 3;
+  // เลขอั้นแบบ % ของราคาปกติ / แบบบาท (มีอย่างใดอย่างหนึ่ง)
+  string pay_pct = 4;
+  string pay_fixed = 5;
+}
+
+message BetSummary {
+  uint32 next_ticket_no = 1;
+  uint32 ticket_count = 2;
+  uint32 accepted_count = 3;
+  string returned = 4;
+  string bet = 5;
+  string pay = 6;
+}
+
+message GetBetPageRequest {
+  Caller caller = 1;
+  uint64 member_id = 2;
+}
+
+message GetBetPageResponse {
+  Round round = 1;
+  MemberRef member = 2;
+  repeated MemberRef selectable_members = 3;
+  repeated PayoutRate rates = 4;
+  repeated LimitGroup limits = 5;
+  // ยอดรับสูงสุดต่อเลขต่อประเภท (ว่าง = ไม่จำกัด หรือผู้เรียกเป็นเจ้าของ/พนักงานที่ไม่เช็กยอดรับ)
+  map<uint32, string> cap_default = 6;
+  // ยอดที่ยังรับได้ของเลขที่มีคนแทงแล้ว key = "ประเภท:เลข"
+  map<string, string> cap_by_number = 7;
+  string rate_version = 8;
+  string limit_version = 9;
+  BetSummary summary = 10;
+  uint32 quick_cells = 11;
+  uint32 quick_rows_per_column = 12;
+}
+
+// รายการแทง 1 รายการ (row = ช่อง/แถวที่พิมพ์ เริ่มที่ 0) ยอดเป็นบาทเต็ม
+message BetLine {
+  uint32 row = 1;
+  uint32 bet_type = 2;
+  string number = 3;
+  int64 amount = 4;
+}
+
+enum LineFlag {
+  LINE_FLAG_UNSPECIFIED = 0; // รับปกติ
+  LINE_FLAG_REDUCED = 1;     // เลขอั้น รับแต่จ่ายลด
+  LINE_FLAG_FULL = 2;        // เลขเต็ม ไม่รับ
+  LINE_FLAG_OVER_CAP = 3;    // เกินยอดที่รับได้ ไม่รับ
+}
+
+message PreviewLine {
+  uint32 row = 1;
+  uint32 bet_type = 2;
+  string number = 3;
+  string amount = 4;
+  LineFlag flag = 5;
+  string note = 6;
+}
+
+message PreviewTicketRequest {
+  Caller caller = 1;
+  uint64 member_id = 2;
+  repeated BetLine lines = 3;
+  string rate_version = 4;
+  string limit_version = 5;
+}
+
+message PreviewTicketResponse {
+  repeated PreviewLine lines = 1;
+  // ยอดรวมของรายการที่รับได้
+  string total = 2;
+  uint32 rejected_count = 3;
+  // เช่น ราคาจ่าย / เลขอั้นเปลี่ยนระหว่างกรอก
+  repeated string notices = 4;
+}
+
+enum TicketSource {
+  TICKET_SOURCE_UNSPECIFIED = 0;
+  TICKET_SOURCE_FAST = 1; // แทงโพยแบบเร็ว
+  TICKET_SOURCE_NEW = 2;  // แทงโพยแบบใหม่
+  TICKET_SOURCE_SCAN = 3; // สแกน AI
+}
+
+enum TicketStatus {
+  TICKET_STATUS_UNSPECIFIED = 0;
+  TICKET_STATUS_PENDING = 1;
+  TICKET_STATUS_ACCEPTED = 2;
+  TICKET_STATUS_EDITED = 3;
+  TICKET_STATUS_RETURNED = 4;
+}
+
+message SaveTicketRequest {
+  Caller caller = 1;
+  uint64 member_id = 2;
+  repeated BetLine lines = 3;
+  TicketSource source = 4;
+  // สิ่งที่ผู้ใช้พิมพ์ (JSON) เก็บไว้ตรวจสอบย้อนหลัง
+  bytes raw_input = 5;
+  // 16 ไบต์ (UUID ของหน้าเว็บ) ว่าง = ไม่กันกดซ้ำ
+  bytes client_request_id = 6;
+  bool only_accepted = 7;
+  // only_accepted: จำนวนรายการที่รับได้ตอนพรีวิวที่ผู้ใช้เห็น ถ้าตอนบันทึกรับได้น้อยกว่านี้ (มีรายการเพิ่งเต็ม)
+  // ไม่บันทึกและแจ้งให้คำนวณใหม่ ไม่ตัดรายการที่ผู้ใช้ไม่ได้เห็นว่าโดนตัด (0 = ไม่ตรวจ)
+  uint32 expected_accepted = 8;
+}
+
+message SaveTicketResponse {
+  uint64 ticket_id = 1;
+  // ใบที่ของสมาชิกในงวดนี้
+  uint32 ticket_no = 2;
+  TicketStatus status = 3;
+  uint32 saved_lines = 4;
+  // คำขอซ้ำ คืนโพยที่บันทึกไว้แล้ว
+  bool duplicate = 5;
+}
+
+enum EnteredLineStatus {
+  ENTERED_LINE_STATUS_UNSPECIFIED = 0;
+  ENTERED_LINE_STATUS_PENDING = 1;
+  ENTERED_LINE_STATUS_ACCEPTED = 2;
+  ENTERED_LINE_STATUS_CANCELLED = 3;
+}
+
+message EnteredLine {
+  uint64 id = 1;
+  uint64 ticket_id = 2;
+  uint32 ticket_no = 3;
+  uint32 bet_type = 4;
+  string number = 5;
+  string amount = 6;
+  string discount = 7;
+  // ราคาจ่ายที่ใช้จริง (เลขอั้นคิดลดแล้ว)
+  string pay = 8;
+  bool reduced = 9;
+  EnteredLineStatus status = 10;
+  // ISO 8601 เวลาไทย
+  string created_at = 11;
+  bool cancellable = 12;
+}
+
+message ListEnteredLinesRequest {
+  Caller caller = 1;
+  uint64 member_id = 2;
+}
+
+message ListEnteredLinesResponse {
+  repeated EnteredLine lines = 1;
+}
+
+message CancelLineRequest {
+  Caller caller = 1;
+  uint64 line_id = 2;
+}
+
+message CancelLineResponse {}

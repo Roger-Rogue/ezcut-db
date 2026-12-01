@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+// สัญญาของ ezcut-db ที่ ezcut-core เรียก (browser ไม่เรียกตรง)
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+// AuthService ล็อกอินและ session (กติกาตามระบบเดิม LoginController / CustomAuthMiddleware)
+//
+// error ทุก rpc เป็น gRPC status ข้อความภาษาไทยแสดงผู้ใช้ได้ และมี google.rpc.ErrorInfo
+// (domain "ezcut-db") บอกเหตุผลเป็นรหัสให้ core / หน้าเว็บเลือกทำต่อ ดูรายการรหัสที่ AuthErrorReason
+service AuthService {
+  // Login ผู้ใช้ของเว็บเจ้ามือ (หน้า /{owner_code})
+  // สำเร็จแล้ว session อื่นของผู้ใช้คนนี้หลุด (1 คน 1 session เหมือนเดิม) ยกเว้นเว็บทดสอบ (owners.is_test)
+  //
+  // error: NOT_FOUND (OWNER_NOT_FOUND), UNAUTHENTICATED (INVALID_CREDENTIALS),
+  //        PERMISSION_DENIED (LOCKED_OUT, SUSPENDED, MEMBERS_DISABLED, NO_PERMISSION, TEMP_CLOSED), INVALID_ARGUMENT
+  rpc Login(LoginRequest) returns (LoginResponse);
+
+  // MasterLogin ผู้ดูแลระบบ (หน้า /fix_login) master มีหลาย session พร้อมกันได้
+  // error: UNAUTHENTICATED (INVALID_CREDENTIALS), PERMISSION_DENIED (SUSPENDED), INVALID_ARGUMENT
+  rpc MasterLogin(MasterLoginRequest) returns (MasterLoginResponse);
+
+  // CheckSession ตรวจ token แล้วคืนตัวตนปัจจุบัน ต่ออายุ session แบบเลื่อน (เรียกตอนเปิด WebSocket และเป็นระยะ)
+  // error: UNAUTHENTICATED (SESSION_INVALID, SESSION_ENDED, SESSION_EXPIRED, SUSPENDED),
+  //        PERMISSION_DENIED (TEMP_CLOSED: เจ้าของปิดรับชั่วคราว ทุกคนยกเว้นเจ้าของถูกพาออก)
+  rpc CheckSession(CheckSessionRequest) returns (CheckSessionResponse);
+
+  // Logout ปิด session นี้ (token ที่ไม่มีอยู่แล้วถือว่าสำเร็จ)
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+
+  // ChangePassword เปลี่ยนรหัสผ่านของตัวเอง session อื่นของคนนี้หลุด session นี้ใช้ต่อได้
+  // error: UNAUTHENTICATED (session ใช้ไม่ได้), FAILED_PRECONDITION (WRONG_PASSWORD), INVALID_ARGUMENT
+  rpc ChangePassword(ChangePasswordRequest) returns (ChangePasswordResponse);
+}
+
+// เหตุผลของ error: google.rpc.ErrorInfo.reason = ชื่อค่าโดยตัด AUTH_ERROR_REASON_ ออก (เช่น "TEMP_CLOSED")
+enum AuthErrorReason {
+  AUTH_ERROR_REASON_UNSPECIFIED = 0;
+  AUTH_ERROR_REASON_OWNER_NOT_FOUND = 1;      // ไม่พบเว็บ (ไม่มี / ถูกลบ / ถูกปิด)
+  AUTH_ERROR_REASON_INVALID_CREDENTIALS = 2;  // รหัสผู้ใช้หรือรหัสผ่านไม่ถูกต้อง
+  AUTH_ERROR_REASON_LOCKED_OUT = 3;           // ใส่รหัสผิดเกินจำนวนที่ตั้ง ต้องให้แอดมินปลดล็อก
+  AUTH_ERROR_REASON_SUSPENDED = 4;            // ผู้ใช้ถูกระงับ
+  AUTH_ERROR_REASON_MEMBERS_DISABLED = 5;     // เจ้าของปิดการใช้งานของสมาชิก
+  AUTH_ERROR_REASON_NO_PERMISSION = 6;        // พนักงานยังไม่ได้ถูกกำหนดสิทธิ์
+  AUTH_ERROR_REASON_TEMP_CLOSED = 7;          // เจ้าของปิดรับชั่วคราว
+  AUTH_ERROR_REASON_SESSION_INVALID = 8;      // ไม่พบ session
+  AUTH_ERROR_REASON_SESSION_ENDED = 9;        // ออกจากระบบแล้ว หรือมีการเข้าสู่ระบบจากที่อื่น
+  AUTH_ERROR_REASON_SESSION_EXPIRED = 10;     // ไม่ได้ใช้งานเกินเวลาที่ตั้ง
+  AUTH_ERROR_REASON_WRONG_PASSWORD = 11;      // รหัสผ่านเก่าไม่ถูกต้อง (เปลี่ยนรหัสผ่าน)
+}
+
+// ข้อมูลเครื่องที่เรียก (core ส่งต่อมาจากคำขอของ browser) เก็บไว้ใน session ไว้ตรวจสอบ
+message ClientInfo {
+  string ip = 1;
+  string user_agent = 2;
+}
+
+message LoginRequest {
+  string owner_code = 1;
+  string user_code = 2;
+  string password = 3;
+  ClientInfo client = 4;
+}
+
+message MasterLoginRequest {
+  string code = 1;
+  string password = 2;
+  ClientInfo client = 3;
+}
+
+message LoginResponse {
+  // token ของ session ให้ core เก็บ (ฝั่ง DB เก็บแค่ SHA-256 ของ token)
+  string token = 1;
+  Actor actor = 2;
+  // หมดอายุถ้าไม่ได้ใช้งาน (unix ms) ใช้แล้วเลื่อนออกไปเรื่อย ๆ
+  int64 expires_at_ms = 3;
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_OWNER = 1;
+  ROLE_STAFF = 2;
+  ROLE_MEMBER = 3;
+  ROLE_SUB_MEMBER = 4;
+  ROLE_MASTER = 5;
+}
+
+// Actor ตัวตนของคนที่ล็อกอิน (id ใน JSON ฝั่งหน้าเว็บต้องเป็น string)
+message Actor {
+  Role role = 1;
+  // users.id หรือ masters.id ตาม role
+  uint64 id = 2;
+  string code = 3;
+  string name = 4;
+  // ว่างสำหรับ master
+  uint64 owner_id = 5;
+  string owner_code = 6;
+  string owner_name = 7;
+  uint64 site_id = 8;
+  // สิทธิ์ของพนักงาน = รหัสหน้าของระบบเดิม (menus.code) เจ้าของและ master = ["*"] สมาชิก = ว่าง
+  repeated string permissions = 9;
+  // เอเย่นต์ (สมาชิกที่มีสมาชิกย่อย)
+  bool has_sub_members = 10;
+  // เครดิตคงเหลือของเว็บ (เฉพาะเจ้าของ/พนักงาน) เงินเป็นข้อความทศนิยม 2 ตำแหน่ง
+  string credit = 11;
+  // เว็บทดสอบ
+  bool is_test = 12;
+}
+
+message MasterLoginResponse {
+  string token = 1;
+  Actor actor = 2;
+  int64 expires_at_ms = 3;
+}
+
+message CheckSessionRequest {
+  string token = 1;
+}
+
+message CheckSessionResponse {
+  Actor actor = 1;
+  int64 expires_at_ms = 2;
+}
+
+message LogoutRequest {
+  string token = 1;
+}
+
+message LogoutResponse {}
+
+message ChangePasswordRequest {
+  string token = 1;
+  string old_password = 2;
+  string new_password = 3;
+}
+
+message ChangePasswordResponse {}

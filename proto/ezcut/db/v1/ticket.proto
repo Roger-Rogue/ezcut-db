@@ -1,0 +1,231 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/bet.proto";
+import "ezcut/db/v1/caller.proto";
+import "ezcut/db/v1/round.proto";
+
+// TicketService ดูโพย ใบโพย ยอดสรุปเป็นใบ สรุปยอดตามประเภท รับ/คืนโพยทั้งใบ
+// (ระบบเดิม AdminController::ticket / ticket_sum / book_ticket_edit, UserController::ticket_view / ticket_return /
+// agent / ticket_sum_bet, ApiController::updateTicketStatus อ่านล่าสุด 1 ธ.ค. 2569 commit 435db7f)
+//
+// ยอดของโพย 1 ใบ (เหมือน view v_ticket_list_sumary_report_base ของระบบเดิม):
+//   แทง = ยอดตอนแทงของทุกบรรทัด ทุกสถานะ (รวมบรรทัดที่ยกเลิก)
+//   รับ = ยอดที่รับจริง (รอยืนยัน = 0, คืน/ยกเลิก = 0)
+//   หัก% = รับ - ส่วนลด, ถูก = ยอดจ่ายของบรรทัดที่ถูกรางวัล (รอยืนยัน = 0), สรุป = หัก% - ถูก
+// ราคา: เจ้าของ/พนักงานดูโพยสมาชิกย่อยที่ราคาเอเย่นต์ (parent_*) สมาชิก/เอเย่นต์ดูที่ราคาของเจ้าของโพย
+// ยกเว้นขอแบบทั้งสายของเอเย่นต์ (agent_id) ซึ่งคิดสมาชิกย่อยที่ราคาเอเย่นต์ (ใบสรุปเอเย่นต์)
+//
+// สิทธิ์: เจ้าของ / พนักงานที่มีสิทธิ์ ticket ดูได้ทั้งเว็บ, สมาชิกดูของตัวเองและสมาชิกย่อยของตัวเอง, สมาชิกย่อยดูของตัวเอง
+service TicketService {
+  // ListTickets รายการโพยของงวด ใหม่ไปเก่า
+  rpc ListTickets(ListTicketsRequest) returns (ListTicketsResponse);
+  // ListByPerson ยอดรายคนของงวด (ยอดสรุปเป็นใบ / หน้าดูโพยของเอเย่นต์)
+  rpc ListByPerson(ListByPersonRequest) returns (ListByPersonResponse);
+  // GetTicket ใบโพยพร้อมบรรทัด ราคาจ่าย และใบอื่นของสมาชิกคนนี้ในงวด
+  rpc GetTicket(GetTicketRequest) returns (GetTicketResponse);
+  // SumByType สรุปยอดตามประเภท (ป๊อปอัพ "สรุปยอด") เฉพาะโพยที่รับแล้ว
+  rpc SumByType(SumByTypeRequest) returns (SumByTypeResponse);
+  // DecideTicket รับโพยที่รอยืนยัน / คืนโพยทั้งใบ (รอยืนยัน หรือรับแล้ว) ได้ตอนงวดเปิดรับ/ปิดรับ
+  // error: FAILED_PRECONDITION สถานะโพย/งวดไม่ตรง หรือโพยที่รับมาจากการแทงออกของเจ้ามืออื่น (ยังคืนไม่ได้)
+  rpc DecideTicket(DecideTicketRequest) returns (DecideTicketResponse);
+  // ListAgentDiff เมนูเอเย่นต์ แท็บส่วนต่าง: รายใบของสมาชิกย่อย คิดทั้งราคาสมาชิกย่อยและราคาเอเย่นต์
+  // (ระบบเดิม agent sub_menu_id 4) ผู้เรียกต้องเป็นบัญชีสมาชิก โพยรอยืนยัน/คืนแล้ว = 0
+  rpc ListAgentDiff(ListAgentDiffRequest) returns (ListAgentDiffResponse);
+  // ListHistoryTickets ดูโพยย้อนหลัง (ระบบเดิม ticket_hist / getHistoryTicketSummary): โพยของงวดที่ผ่านมา ไม่รวมงวดปัจจุบัน
+  // ใหม่ไปเก่า สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์ ticket_hist
+  rpc ListHistoryTickets(ListHistoryTicketsRequest) returns (ListHistoryTicketsResponse);
+}
+
+// มูลค่าของโพย / คน / ทั้งหมด (สตริงทศนิยม 2 ตำแหน่ง)
+message Amounts {
+  string bet = 1;
+  string accepted = 2;
+  string net = 3;
+  string win = 4;
+  string summary = 5;
+}
+
+message TicketRow {
+  uint64 id = 1;
+  // ใบที่ของสมาชิกในงวด (นับทุกสถานะ)
+  uint32 ticket_no = 2;
+  MemberRef member = 3;
+  TicketStatus status = 4;
+  Amounts amounts = 5;
+  // ISO 8601 เวลาไทย
+  string sent_at = 6;
+  string accepted_at = 7;
+  string returned_at = 8;
+}
+
+message ListTicketsRequest {
+  Caller caller = 1;
+  // 0 = งวดปัจจุบัน
+  uint64 round_id = 2;
+  // เจ้าของ/พนักงาน: 0 = ทั้งเว็บ, สมาชิก: 0 = ตัวเอง
+  uint64 member_id = 3;
+  // ทั้งสายของเอเย่นต์คนนี้ คิดสมาชิกย่อยที่ราคาเอเย่นต์
+  uint64 agent_id = 4;
+  // สมาชิก: เฉพาะสมาชิกย่อยของตัวเอง / ตัวเอง + สมาชิกย่อย
+  bool subs_only = 5;
+  bool with_subs = 6;
+  bool returned_only = 7;
+  // เลขโพย (ค้นแบบมีอยู่ใน id) หรือใบที่
+  string ticket_no = 8;
+  // ค้นรหัสหรือชื่อสมาชิก
+  string query = 9;
+}
+
+message ListTicketsResponse {
+  Round round = 1;
+  repeated TicketRow rows = 2;
+  Amounts total = 3;
+}
+
+message PersonRow {
+  MemberRef member = 1;
+  bool is_sub = 2;
+  uint64 parent_id = 3;
+  uint32 tickets = 4;
+  uint32 accepted_tickets = 5;
+  bool edited = 6;
+  bool returned = 7;
+  Amounts amounts = 8;
+}
+
+message ListByPersonRequest {
+  Caller caller = 1;
+  uint64 round_id = 2;
+  // เอเย่นต์ + สมาชิกย่อย (สมาชิกย่อยราคาของตัวเอง) 0 = เจ้าของ/พนักงาน: ทั้งเว็บ, สมาชิก: ตัวเอง
+  uint64 agent_id = 3;
+}
+
+message ListByPersonResponse {
+  Round round = 1;
+  repeated PersonRow rows = 2;
+  Amounts total = 3;
+}
+
+message TicketLine {
+  uint64 id = 1;
+  uint32 bet_type = 2;
+  string number = 3;
+  // ยอดที่รับ (บรรทัดที่ยกเลิก/คืน = ยอดตอนแทง แสดงขีดฆ่า)
+  string amount = 4;
+  string discount = 5;
+  // ราคาจ่ายที่ใช้ (เลขอั้นคิดลดแล้ว)
+  string pay = 6;
+  bool reduced = 7;
+  bool cancelled = 8;
+  string win = 9;
+  bool is_win = 10;
+  bool changed = 11;
+}
+
+message GetTicketRequest {
+  Caller caller = 1;
+  uint64 ticket_id = 2;
+}
+
+message TicketSibling {
+  uint64 id = 1;
+  uint32 ticket_no = 2;
+}
+
+message GetTicketResponse {
+  TicketRow ticket = 1;
+  Round round = 2;
+  repeated TicketLine lines = 3;
+  repeated PayoutRate rates = 4;
+  repeated TicketSibling siblings = 5;
+}
+
+message TypeSum {
+  uint32 bet_type = 1;
+  string accepted = 2;
+  string discount = 3;
+  string win = 4;
+  // รับ - ส่วนลด - ถูก (ระบบเดิมแถวกับยอดรวมเครื่องหมายกลับกัน ที่นี่ใช้สูตรเดียวกันทั้งคู่)
+  string summary = 5;
+}
+
+message SumByTypeRequest {
+  Caller caller = 1;
+  uint64 round_id = 2;
+  // คนเดียว (ราคาตามผู้ดู) หรือทั้งสายของเอเย่นต์ (สมาชิกย่อยราคาเอเย่นต์)
+  uint64 member_id = 3;
+  uint64 agent_id = 4;
+}
+
+message SumByTypeResponse {
+  Round round = 1;
+  MemberRef member = 2;
+  bool group = 3;
+  repeated TypeSum rows = 4;
+  TypeSum total = 5;
+}
+
+message DecideTicketRequest {
+  Caller caller = 1;
+  uint64 ticket_id = 2;
+  // true = รับ (รอยืนยัน → รับแล้ว), false = คืนทั้งใบ
+  bool accept = 3;
+}
+
+message DecideTicketResponse {}
+
+message AgentDiffRow {
+  // ยอดตามราคาสมาชิกย่อย (ไม่มีในแถวรวม)
+  TicketRow ticket = 1;
+  // หัก% ราคาสมาชิกย่อย (เอเย่นต์เก็บจากลูกข่าย) / ราคาเอเย่นต์ (เอเย่นต์จ่ายเจ้ามือ)
+  string net_agent = 2;
+  string net_owner = 3;
+  // ถูก ราคาสมาชิกย่อย (เอเย่นต์จ่ายลูกข่าย) / ราคาเอเย่นต์ (เจ้ามือจ่ายเอเย่นต์)
+  string win_agent = 4;
+  string win_owner = 5;
+  // ส่วนต่างที่เอเย่นต์ได้ = (net_agent − net_owner) + (win_owner − win_agent)
+  string diff = 6;
+}
+
+message ListAgentDiffRequest {
+  Caller caller = 1;
+  // 0 = งวดปัจจุบัน
+  uint64 round_id = 2;
+}
+
+message ListAgentDiffResponse {
+  Round round = 1;
+  repeated AgentDiffRow rows = 2;
+  AgentDiffRow total = 3;
+}
+
+message ListHistoryTicketsRequest {
+  Caller caller = 1;
+  // งวดวันที่ตั้งแต่ / ถึง YYYY-MM-DD (ว่าง = ไม่จำกัด)
+  string from = 2;
+  string to = 3;
+  // ค้นชื่อ / รหัสสมาชิก (มีอยู่ในข้อความ)
+  string name = 4;
+  string code = 5;
+  // เลขโพย: ตรงตัว หรือท้ายตั้งแต่ 6 หลัก
+  string ticket_no = 6;
+  // จำนวนใบล่าสุด 0 = ทั้งหมด (ระบบเดิมค่าเริ่มต้น 10)
+  uint32 limit = 7;
+}
+
+message HistoryTicketRow {
+  // ยอดตามราคาของสมาชิกคนนั้น
+  TicketRow ticket = 1;
+  uint64 round_id = 2;
+  string period_date = 3;
+}
+
+message ListHistoryTicketsResponse {
+  repeated HistoryTicketRow rows = 1;
+  Amounts total = 2;
+}
+

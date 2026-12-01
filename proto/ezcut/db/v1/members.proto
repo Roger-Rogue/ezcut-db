@@ -1,0 +1,111 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/caller.proto";
+
+// MemberService จัดการสมาชิกฝั่งเจ้าของ (ระบบเดิม member / getMemberDataTable / saveUser / removeUserByUserID /
+// unlockLoginFailByUserID / getGenerateUserCode อ่านล่าสุด 1 ธ.ค. 2569 สรุปใน docs/legacy_notes.md)
+//
+// สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์ member จัดการได้เฉพาะบัญชีสมาชิก/สมาชิกย่อยของเว็บตัวเอง
+// (ระบบเดิมโหมดแก้ไขเขียนทับบัญชีใดก็ได้ในเว็บ รวมบัญชีเจ้าของ) ลบ = ปิดและซ่อน (เดิมลบจริงทิ้งข้อมูลกำพร้า)
+// รหัสผ่านเข้ารหัสแบบถอดกลับได้ (เจ้าของดูรหัสผ่านสมาชิกได้เหมือนเดิม) ห้ามลง log
+service MemberService {
+  rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
+  rpc GetMember(GetMemberRequest) returns (GetMemberResponse);
+  // NextMemberCode รหัสถัดไปของ prefix (M00001 ...) นับรวมรหัสที่ถูกลบแล้ว
+  rpc NextMemberCode(NextMemberCodeRequest) returns (NextMemberCodeResponse);
+  // SaveMember เพิ่ม (id = 0) / แก้ไข เพิ่มได้เฉพาะสมาชิก (M) แก้ไขไม่เปลี่ยนรหัสและประเภท รหัสผ่านว่างตอนแก้ไข = คงเดิม
+  // error: ALREADY_EXISTS รหัสสมาชิกนี้มีผู้ใช้แล้ว, INVALID_ARGUMENT
+  rpc SaveMember(SaveMemberRequest) returns (SaveMemberResponse);
+  rpc DeleteMember(DeleteMemberRequest) returns (DeleteMemberResponse);
+  // UnlockMember ล้างจำนวนครั้งที่ใส่รหัสผิด
+  rpc UnlockMember(UnlockMemberRequest) returns (UnlockMemberResponse);
+}
+
+message MemberRow {
+  uint64 id = 1;
+  string code = 2;
+  string name = 3;
+  string password = 4;
+  bool active = 5;
+  bool auto_accept = 6;
+  string remark = 7;
+  // ISO 8601 เวลาไทย ว่าง = ยังไม่เคยเข้า
+  string last_login_at = 8;
+  bool is_sub = 9;
+  // ใส่รหัสผิดครบจำนวนที่ตั้ง (กดปลดล็อกได้)
+  bool locked = 10;
+  // ISO 8601 เวลาไทย
+  string created_at = 11;
+}
+
+message ListMembersRequest {
+  Caller caller = 1;
+  // ค้นหา: name / code / remark
+  string field = 2;
+  string query = 3;
+}
+
+message ListMembersResponse {
+  repeated MemberRow rows = 1;
+}
+
+message MemberDetail {
+  MemberRow row = 1;
+  string created_at = 2;
+  string created_by = 3;
+  string updated_at = 4;
+  string updated_by = 5;
+  string last_login_ip = 6;
+  uint32 login_fail_count = 7;
+}
+
+message GetMemberRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message GetMemberResponse {
+  MemberDetail member = 1;
+}
+
+message NextMemberCodeRequest {
+  Caller caller = 1;
+  string prefix = 2;
+}
+
+message NextMemberCodeResponse {
+  string code = 1;
+}
+
+message SaveMemberRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  string code = 3;
+  string name = 4;
+  string password = 5;
+  bool active = 6;
+  bool auto_accept = 7;
+  string remark = 8;
+}
+
+message SaveMemberResponse {
+  uint64 id = 1;
+}
+
+message DeleteMemberRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message DeleteMemberResponse {}
+
+message UnlockMemberRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message UnlockMemberResponse {}

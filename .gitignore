@@ -1,0 +1,26 @@
+# ค่าลับ (DSN, token, key เข้ารหัสรหัสผ่าน)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ไฟล์ทดสอบ เก็บไว้ในเครื่อง ไม่เอาขึ้น git (ตามที่ผู้ใช้สั่งกับ ezcut-frontend 27 พ.ย. 2569)
+*_test.go
+
+# ไฟล์ build
+/bin/
+*.exe
+*.test
+*.out
+coverage.*
+
+# ข้อมูลจริง (dump / ผล export) ห้ามเข้า repo
+*.sql.gz
+/local/
+/dump/
+
+# editor
+.idea/
+.vscode/
+.DS_Store

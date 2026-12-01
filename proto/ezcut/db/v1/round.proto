@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/caller.proto";
+
+// RoundService งวดหวย
+service RoundService {
+  // GetCurrentRound งวดปัจจุบันของเว็บเจ้ามือของผู้เรียก ไม่มีงวด = ไม่มีช่อง round
+  // งวดที่ตั้งปิดอัตโนมัติและเลยเวลาแล้วเปลี่ยนเป็นปิดรับตอนเรียก (เหมือนระบบเดิมตอนเปิดหน้า)
+  // error: PERMISSION_DENIED master ไม่มีงวด
+  rpc GetCurrentRound(GetCurrentRoundRequest) returns (GetCurrentRoundResponse);
+
+  // GetPrize ผลรางวัลของงวด (round_id 0 = งวดปัจจุบัน) ยังไม่ตรวจ = ไม่มีช่อง prize (หน้าดูผล ระบบเดิม ticket_result)
+  rpc GetPrize(GetPrizeRequest) returns (GetPrizeResponse);
+
+  // ListRounds งวดที่ผ่านมาของเว็บ (ไม่รวมงวดที่ยังเปิดรับ) ใหม่ไปเก่า สำหรับเลือกดูย้อนหลัง
+  rpc ListRounds(ListRoundsRequest) returns (ListRoundsResponse);
+}
+
+enum RoundStatus {
+  ROUND_STATUS_UNSPECIFIED = 0;
+  ROUND_STATUS_OPEN = 1;      // เปิดรับ
+  ROUND_STATUS_CLOSED = 2;    // ปิดรับแล้ว
+  ROUND_STATUS_CHECKED = 3;   // ตรวจผลแล้ว
+  ROUND_STATUS_CANCELLED = 4; // ยกเลิก
+}
+
+message Round {
+  uint64 id = 1;
+  // งวดวันที่ YYYY-MM-DD
+  string period_date = 2;
+  // เวลาปิดรับ ISO 8601 เวลาไทย เช่น 2026-12-16T15:00:00+07:00
+  string close_at = 3;
+  RoundStatus status = 4;
+  // ผู้เรียกบันทึกโพยได้ตอนนี้ไหม (กติกาเดียวกับตอนบันทึกจริง)
+  bool accepting_bets = 5;
+  bool ai_scan = 6;
+  bool auto_close = 7;
+  // เปิดรับพนักงานและสมาชิก (create_lottery.user_get_ticket เดิม)
+  bool staff_can_bet = 8;
+  // เจ้าของกดปิดรับชั่วคราว
+  bool temp_closed = 9;
+  // ISO 8601 เวลาไทย: ตรวจผล/ยกเลิก/ปิดรับล่าสุด (เฉพาะ ListRounds ใช้แสดง "ปิดเมื่อ" ของหน้าดูหวยย้อนหลัง)
+  string ended_at = 10;
+}
+
+message GetCurrentRoundRequest {
+  Caller caller = 1;
+}
+
+message GetCurrentRoundResponse {
+  Round round = 1;
+}
+
+message RoundPrize {
+  string first3 = 1;
+  string last2 = 2;
+  repeated string front3 = 3;
+  repeated string back3 = 4;
+  // ISO 8601 เวลาไทย
+  string entered_at = 5;
+}
+
+message GetPrizeRequest {
+  Caller caller = 1;
+  uint64 round_id = 2;
+}
+
+message GetPrizeResponse {
+  Round round = 1;
+  RoundPrize prize = 2;
+}
+
+message ListRoundsRequest {
+  Caller caller = 1;
+  // ค่าเริ่มต้น 4 สูงสุด 50
+  uint32 limit = 2;
+  // ไม่รวมงวดปัจจุบัน (หน้าดูหวยย้อนหลังของเจ้าของ ระบบเดิม v_his_create_lottery)
+  bool history_only = 3;
+  // งวดวันที่ตั้งแต่ / ถึง YYYY-MM-DD (ว่าง = ไม่จำกัด)
+  string from = 4;
+  string to = 5;
+}
+
+message ListRoundsResponse {
+  repeated Round rounds = 1;
+}

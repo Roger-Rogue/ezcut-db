@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/caller.proto";
+import "ezcut/db/v1/members.proto";
+
+// AgentService เมนูเอเย่นต์ฝั่งสมาชิก แท็บสมาชิกย่อย (ระบบเดิม agent sub_menu_id 1 / getMemberByUserDataTable / saveGuest /
+// removeUserByUserID / unlockLoginFailByUserID อ่านล่าสุด 1 ธ.ค. 2569 commit 0dbca0c)
+//
+// ผู้เรียกต้องเป็นบัญชีสมาชิก (เอเย่นต์) จัดการได้เฉพาะสมาชิกย่อยของตัวเอง (ระบบเดิมโหมดแก้ไขหาบัญชีจากรหัสแล้วเขียนทับ
+// บัญชีใดก็ได้ในเว็บ) รหัสสมาชิกย่อย = S + รหัสเอเย่นต์ตัดตัวแรก + 2 หลัก (00-99) ลบ = ปิดและซ่อน
+// ราคาสมาชิกย่อยอยู่ที่ SettingsService (ListMemberRates / SaveMemberRates), ดูโพย/ส่วนต่างอยู่ที่ TicketService
+service AgentService {
+  rpc ListSubMembers(ListSubMembersRequest) returns (ListSubMembersResponse);
+  // GetSubCodePrefix ตัวขึ้นต้นรหัสสมาชิกย่อยของเอเย่นต์ (เช่น M00012 → S00012)
+  rpc GetSubCodePrefix(GetSubCodePrefixRequest) returns (GetSubCodePrefixResponse);
+  // SaveSubMember เพิ่ม (id = 0 ใช้ code_suffix 2 หลัก) / แก้ไข (รหัสผ่านว่าง = คงเดิม)
+  // error: ALREADY_EXISTS รหัสสมาชิกนี้มีผู้ใช้แล้ว, INVALID_ARGUMENT, NOT_FOUND ไม่ใช่สมาชิกย่อยของตัวเอง
+  rpc SaveSubMember(SaveSubMemberRequest) returns (SaveSubMemberResponse);
+  rpc DeleteSubMember(DeleteSubMemberRequest) returns (DeleteSubMemberResponse);
+  // UnlockSubMember ล้างจำนวนครั้งที่ใส่รหัสผิด
+  rpc UnlockSubMember(UnlockSubMemberRequest) returns (UnlockSubMemberResponse);
+}
+
+message ListSubMembersRequest {
+  Caller caller = 1;
+}
+
+message ListSubMembersResponse {
+  repeated MemberRow rows = 1;
+}
+
+message GetSubCodePrefixRequest {
+  Caller caller = 1;
+}
+
+message GetSubCodePrefixResponse {
+  string prefix = 1;
+}
+
+message SaveSubMemberRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  // เพิ่มใหม่: เลข 2 หลักต่อท้ายตัวขึ้นต้น
+  string code_suffix = 3;
+  string name = 4;
+  string password = 5;
+  bool active = 6;
+  bool auto_accept = 7;
+  string remark = 8;
+}
+
+message SaveSubMemberResponse {
+  MemberRow row = 1;
+}
+
+message DeleteSubMemberRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message DeleteSubMemberResponse {}
+
+message UnlockSubMemberRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message UnlockSubMemberResponse {}

@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/bet.proto";
+import "ezcut/db/v1/caller.proto";
+
+// DealerAdminService หน้าเจ้ามือแทงออก (ระบบเดิม betout_dealer / betout_dealer_manage / saveBetoutDealer / findBetoutDealerOwner /
+// removeBetoutDealerByID อ่านล่าสุด 1 ธ.ค. 2569) สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์ betout_dealer
+//
+// เจ้ามือในระบบ: ชื่อต้องตรงกับชื่อเว็บเจ้ามือที่เปิดใช้งาน (ไม่ใช่เว็บตัวเอง) และรหัส/รหัสผ่านของบัญชีปลายทางต้องถูก
+// (ตรวจตอนบันทึกเพื่อยืนยันว่าปลายทางยินยอม ไม่เก็บรหัสผ่าน ผูกด้วยบัญชีปลายทาง) ระบบเดิมเก็บรหัสผ่านไว้และแสดงในหน้า
+// ราคาเจ้ามือ: บันทึกเป็นชุดใหม่ทุกครั้ง (โพยแทงออกที่ส่งแล้วตรึงราคาไว้แล้ว) ลบ = ซ่อน (เดิมลบจริง)
+service DealerAdminService {
+  rpc ListManagedDealers(ListManagedDealersRequest) returns (ListManagedDealersResponse);
+  rpc GetManagedDealer(GetManagedDealerRequest) returns (GetManagedDealerResponse);
+  // FindDealerOwner ค้นเว็บเจ้ามือในระบบจากชื่อ (ตรงทุกตัวอักษร) คืนรหัสเว็บไว้แสดงเว็บไซต์
+  rpc FindDealerOwner(FindDealerOwnerRequest) returns (FindDealerOwnerResponse);
+  // SaveDealer เพิ่ม (id = 0) / แก้ไข error: FAILED_PRECONDITION ไม่มีเจ้ามือในระบบ / รหัสผู้ใช้หรือรหัสผ่านไม่ถูกต้อง
+  rpc SaveDealer(SaveDealerRequest) returns (SaveDealerResponse);
+  rpc DeleteDealer(DeleteDealerRequest) returns (DeleteDealerResponse);
+}
+
+message ManagedDealer {
+  uint64 id = 1;
+  bool in_system = 2;
+  // ในระบบ = ชื่อเว็บปลายทาง
+  string name = 3;
+  // ในระบบ = รหัสเว็บปลายทาง (หน้าเว็บต่อเป็นลิงก์ /{code}), นอกระบบ = เว็บไซต์ที่กรอก
+  string owner_code = 4;
+  string web_address = 5;
+  // รหัสบัญชีปลายทาง (ในระบบ)
+  string user_code = 6;
+  string remark = 7;
+}
+
+message ListManagedDealersRequest {
+  Caller caller = 1;
+}
+
+message ListManagedDealersResponse {
+  repeated ManagedDealer dealers = 1;
+}
+
+message GetManagedDealerRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message GetManagedDealerResponse {
+  ManagedDealer dealer = 1;
+  // ครบ 10 ประเภท
+  repeated PayoutRate rates = 2;
+}
+
+message FindDealerOwnerRequest {
+  Caller caller = 1;
+  string name = 2;
+}
+
+message FindDealerOwnerResponse {
+  bool found = 1;
+  string owner_code = 2;
+}
+
+message SaveDealerRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+  bool in_system = 3;
+  // ในระบบ = ชื่อเว็บปลายทาง (ตรงทุกตัวอักษร), นอกระบบ = ชื่อเจ้ามือ
+  string name = 4;
+  // ในระบบ: บัญชีปลายทาง (แก้ไขแล้วเว้นรหัสผ่านว่าง = คงบัญชีเดิม)
+  string user_code = 5;
+  string password = 6;
+  // นอกระบบ
+  string web_address = 7;
+  string remark = 8;
+  repeated PayoutRate rates = 9;
+}
+
+message SaveDealerResponse {
+  uint64 id = 1;
+}
+
+message DeleteDealerRequest {
+  Caller caller = 1;
+  uint64 id = 2;
+}
+
+message DeleteDealerResponse {}

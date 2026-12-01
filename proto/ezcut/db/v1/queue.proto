@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/caller.proto";
+
+// QueueService คิวโพยรอยืนยันของงวดปัจจุบัน (ระบบเดิม getLotterySummaryQueue / updateTickeQueue)
+//
+// สิทธิ์: เจ้าของ และพนักงานที่มีสิทธิ์ lottery_summary
+// รับโพย = ย้ายยอดจากรอยืนยันเป็นรับแล้วใน transaction เดียวกับยอดรวม, คืนโพย = ยอดของทุกบรรทัดเป็น 0
+service QueueService {
+  // ListQueue โพยรอยืนยันของสมาชิก เก่าไปใหม่
+  rpc ListQueue(ListQueueRequest) returns (ListQueueResponse);
+
+  // DecideQueue รับ / คืนโพยหลายใบ ทำเฉพาะใบที่ยังรอยืนยัน (ใบที่มีคนตัดสินไปแล้วข้าม ไม่ทับ)
+  // error: INVALID_ARGUMENT ไม่ได้เลือกโพย, FAILED_PRECONDITION (ROUND_CLOSED ไม่มีงวด / งวดตรวจผลหรือยกเลิกแล้ว)
+  rpc DecideQueue(DecideQueueRequest) returns (DecideQueueResponse);
+}
+
+message QueueTicket {
+  uint64 id = 1;
+  // ใบที่ของสมาชิกในงวดนี้
+  uint32 ticket_no = 2;
+  // ISO 8601 เวลาไทย
+  string sent_at = 3;
+  string amount = 4;
+}
+
+message ListQueueRequest {
+  Caller caller = 1;
+  uint64 member_id = 2;
+}
+
+message ListQueueResponse {
+  repeated QueueTicket tickets = 1;
+}
+
+enum QueueDecision {
+  QUEUE_DECISION_UNSPECIFIED = 0;
+  QUEUE_DECISION_ACCEPT = 1; // รับโพย
+  QUEUE_DECISION_RETURN = 2; // คืนโพย
+}
+
+message DecideQueueRequest {
+  Caller caller = 1;
+  repeated uint64 ticket_ids = 2;
+  QueueDecision decision = 3;
+}
+
+message DecideQueueResponse {
+  // จำนวนใบที่เปลี่ยนสถานะ
+  uint32 decided = 1;
+  // ใบที่ข้าม (ไม่ใช่โพยรอยืนยันของงวดนี้ หรือมีคนตัดสินไปแล้ว)
+  uint32 skipped = 2;
+}

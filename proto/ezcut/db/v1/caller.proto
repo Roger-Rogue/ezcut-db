@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package ezcut.db.v1;
+
+option go_package = "github.com/Roger-Rogue/ezcut-db/gen/ezcut/db/v1;dbv1";
+
+import "ezcut/db/v1/auth.proto";
+
+// Caller ผู้ที่สั่งงาน core ส่งมากับทุกคำสั่งที่ต้องล็อกอิน (ค่าจาก AuthService.CheckSession ที่ core ตรวจไว้)
+// ezcut-db เชื่อค่านี้เพราะรับคำขอจาก core ที่ยืนยันตัวด้วย EZCUT_DB_TOKEN แล้วเท่านั้น
+// ทุกงานต้องจำกัดข้อมูลด้วย owner_id นี้ และตรวจสิทธิ์จาก role / permissions นี้
+message Caller {
+  // users.id หรือ masters.id ตาม role
+  uint64 id = 1;
+  Role role = 2;
+  // ว่างสำหรับ master
+  uint64 owner_id = 3;
+  // สิทธิ์ของพนักงาน (menus.code) เจ้าของ = ["*"]
+  repeated string permissions = 4;
+}
